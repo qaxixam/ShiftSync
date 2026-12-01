@@ -1,6 +1,9 @@
+import type { z } from "zod";
+
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
-const TOKEN_KEY = "shiftsync.token";
-const USER_KEY = "shiftsync.user";
+
+/** Same-origin calls send the cookie by default; an API on another origin needs it asked for. */
+const CREDENTIALS: RequestCredentials = BASE ? "include" : "same-origin";
 
 export class ApiError extends Error {
   constructor(
@@ -11,37 +14,6 @@ export class ApiError extends Error {
     this.name = "ApiError";
   }
 }
-
-/** The token lives in localStorage because the API reads an Authorization header. */
-export const session = {
-  getToken(): string | null {
-    try {
-      return localStorage.getItem(TOKEN_KEY);
-    } catch {
-      return null;
-    }
-  },
-  getUser<T>(): T | null {
-    try {
-      const raw = localStorage.getItem(USER_KEY);
-      return raw ? (JSON.parse(raw) as T) : null;
-    } catch {
-      return null;
-    }
-  },
-  set(token: string, user: unknown) {
-    try {
-      localStorage.setItem(TOKEN_KEY, token);
-      localStorage.setItem(USER_KEY, JSON.stringify(user));
-    } catch {}
-  },
-  clear() {
-    try {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(USER_KEY);
-    } catch {}
-  },
-};
 
 const FRIENDLY: Record<number, string> = {
   401: "Your session has expired. Sign in again.",
@@ -58,18 +30,23 @@ async function readError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, detail || FRIENDLY[res.status] || "Something went wrong. Try again.");
 }
 
-export async function api<T>(
+/**
+ * Calls the API and checks the reply against `schema`. If the server answers in a shape the app
+ * doesn't expect, this throws a plain error instead of letting bad data reach the screen.
+ * The login session is an HttpOnly cookie, so there is no token handling here at all.
+ */
+export async function api<S extends z.ZodType>(
   path: string,
+  schema: S,
   init: Omit<RequestInit, "body"> & { body?: unknown } = {},
-): Promise<T> {
-  const token = session.getToken();
+): Promise<z.output<S>> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined) headers.set("Content-Type", "application/json");
-  if (token) headers.set("Authorization", `Bearer ${token}`);
 
   let res: Response;
   try {
     res = await fetch(`${BASE}${path}`, {
+      credentials: CREDENTIALS,
       ...init,
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
@@ -80,9 +57,8 @@ export async function api<T>(
 
   if (!res.ok) {
     const err = await readError(res);
-    // An expired token on a protected route sends you back to sign in.
+    // A session that ended on any page sends you back to sign in. The /api/auth/ calls handle their own 401s.
     if (res.status === 401 && !path.startsWith("/api/auth/") && typeof window !== "undefined") {
-      session.clear();
       // Hard navigation on purpose: it also drops all cached data from the old session.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.assign("/login");
@@ -90,23 +66,28 @@ export async function api<T>(
     throw err;
   }
 
+  let json: unknown;
   try {
-    return (await res.json()) as T;
+    json = await res.json();
   } catch {
     throw new ApiError(res.status, "The server sent an unreadable response.");
   }
+
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) {
+    // The details are for developers; the person only needs to know what to do next.
+    console.error(`Unexpected response shape from ${path}`, parsed.error.issues);
+    throw new ApiError(res.status, "The server sent data this app doesn’t understand. Reload the page, and tell us if it keeps happening.");
+  }
+  return parsed.data;
 }
 
 /**
- * Reads GET /api/attendance/live. EventSource can't send the Authorization header the API
- * requires, so this reads the stream with fetch. Resolves when the stream ends.
+ * Reads GET /api/attendance/live with fetch, which lets us handle reconnects ourselves and read the
+ * stream as it arrives. Resolves when the stream ends.
  */
 export async function streamAttendance(onEvent: (data: unknown) => void, signal: AbortSignal): Promise<void> {
-  const token = session.getToken();
-  const res = await fetch(`${BASE}/api/attendance/live`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    signal,
-  });
+  const res = await fetch(`${BASE}/api/attendance/live`, { credentials: CREDENTIALS, signal });
   if (!res.ok || !res.body) throw await readError(res);
 
   const reader = res.body.getReader();
@@ -119,6 +100,7 @@ export async function streamAttendance(onEvent: (data: unknown) => void, signal:
     const frames = buffer.split("\n\n");
     buffer = frames.pop() ?? "";
     for (const frame of frames) {
+      // Lines starting with ":" are keep-alive comments; only "data:" lines carry an event.
       const line = frame.split("\n").find((l) => l.startsWith("data:"));
       if (!line) continue;
       try {

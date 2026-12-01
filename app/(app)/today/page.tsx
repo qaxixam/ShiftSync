@@ -1,51 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { MapPin } from "lucide-react";
+import { PunchControls } from "@/components/punch-controls";
 import { Button, EmptyState, ErrorNote, Skeleton } from "@/components/ui";
 import { useAuth } from "@/lib/auth-context";
-import {
-  useClaimShift,
-  useClockedInToday,
-  useClockIn,
-  useClockOut,
-  useLeaderboard,
-  useShifts,
-} from "@/lib/api/hooks";
+import { useAttendance, useClaimShift, useClockedInToday, useLeaderboard, useLocationNames, useShifts } from "@/lib/api/hooks";
 import { useLiveAttendance } from "@/lib/use-live-attendance";
-import { useClockedShifts } from "@/lib/use-clocked-shifts";
-import { assigneeId, assigneeOf, fmtDay, fmtDayLong, fmtTime, isLongShift, isSameDay } from "@/lib/time";
+import { addDays, assigneeId, assigneeOf, fmtDay, fmtDayLong, fmtTime, isLongShift, isSameDay, parseDayKey, toDayKey } from "@/lib/time";
 import { TimeCard, type Punch } from "./timecard";
-
-function getPosition(): Promise<GeolocationPosition> {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) return reject(new Error("This browser can’t share your location."));
-    navigator.geolocation.getCurrentPosition(
-      resolve,
-      (e) =>
-        reject(
-          new Error(
-            e.code === e.PERMISSION_DENIED
-              ? "Location access is blocked. Allow it in your browser settings to clock in."
-              : "Couldn’t get your location. Try again.",
-          ),
-        ),
-      { enableHighAccuracy: true, timeout: 15_000 },
-    );
-  });
-}
 
 export default function TodayPage() {
   const { me } = useAuth();
   const shifts = useShifts();
+  const places = useLocationNames();
   const clockedToday = useClockedInToday();
   const board = useLeaderboard();
   const live = useLiveAttendance();
-  const clocked = useClockedShifts();
-  const clockIn = useClockIn();
-  const clockOut = useClockOut();
   const claim = useClaimShift(me ? { _id: me._id, name: me.name, email: me.email } : null);
-  const [geoError, setGeoError] = useState<string | null>(null);
 
   // Wall clock for "starts in" and elapsed hours; a 30 s tick is enough.
   const [now, setNow] = useState(() => Date.now());
@@ -74,15 +45,25 @@ export default function TodayPage() {
     return m;
   }, [all, me]);
 
+  // Today's stored punches, so the cards are right the moment the page opens (not only after the next punch).
+  const dayKey = toDayKey(new Date(now));
+  const [dayFrom, dayTo] = useMemo(() => {
+    const start = parseDayKey(dayKey) ?? new Date();
+    return [start.toISOString(), addDays(start, 1).toISOString()] as const;
+  }, [dayKey]);
+  const stored = useAttendance(dayFrom, dayTo);
+
+  // Stored punches first, then the live ones on top, so a punch that happens while you watch updates its card.
   const punches = useMemo(() => {
     const m = new Map<string, Punch>();
+    (stored.data ?? []).forEach((r) => m.set(r.shiftId, { inAt: r.clockInTime, outAt: r.clockOutTime }));
     [...live.events].reverse().forEach((e) => {
       const p = m.get(e.shiftId) ?? {};
       if (e.status === "clocked-in") m.set(e.shiftId, { ...p, inAt: e.time, outAt: undefined });
       else m.set(e.shiftId, { ...p, outAt: e.time });
     });
     return m;
-  }, [live.events]);
+  }, [stored.data, live.events]);
 
   const open = useMemo(
     () =>
@@ -97,22 +78,6 @@ export default function TodayPage() {
   const mine = today.find(
     (s) => assigneeId(s) === me?._id && (s.status === "scheduled" || s.status === "claimed") && new Date(s.endTime).getTime() > now,
   );
-  const mineClocked = mine ? clocked.ids.includes(mine._id) : false;
-  const punchError = clockIn.error ?? clockOut.error;
-
-  async function onClockIn(shiftId: string) {
-    setGeoError(null);
-    clockIn.reset();
-    try {
-      const pos = await getPosition();
-      clockIn.mutate(
-        { shiftId, latitude: pos.coords.latitude, longitude: pos.coords.longitude },
-        { onSuccess: () => clocked.add(shiftId) },
-      );
-    } catch (e) {
-      setGeoError((e as Error).message);
-    }
-  }
 
   const clockedCount = clockedToday.data ?? 0;
   const headline = shifts.isLoading
@@ -135,7 +100,7 @@ export default function TodayPage() {
         <div role="group" aria-label="Today at a glance" className="flex gap-7">
           <Kpi value={clockedCount} of={scheduledPeople} label="Clocked In" loading={clockedToday.isLoading || shifts.isLoading} />
           <Kpi value={open.length} label="Open Shifts" hot={open.length > 0} loading={shifts.isLoading} />
-          <Kpi value={longToday} label="Over 8 h" hot={longToday > 0} loading={shifts.isLoading} />
+          <Kpi value={longToday} label={"Over 8 h"} hot={longToday > 0} loading={shifts.isLoading} />
         </div>
       </div>
 
@@ -153,9 +118,6 @@ export default function TodayPage() {
               <span className="num">{live.connected ? "Live" : "Reconnecting…"}</span>
             </span>
           </div>
-          <p className="mb-3 max-w-[70ch] text-[13px] text-on-desk-muted">
-            Punches show as they happen. The API can’t list earlier punches, so anything before you opened this page reads “No punch yet”.
-          </p>
 
           {shifts.error ? (
             <div className="mb-3 rounded-card bg-paper p-3">
@@ -186,7 +148,7 @@ export default function TodayPage() {
                     key={s._id}
                     shift={s}
                     name={name}
-                    sub={person?.email}
+                    sub={places.get(s.locationId) ?? person?.email}
                     punch={punches.get(s._id)}
                     now={now}
                   />
@@ -205,36 +167,7 @@ export default function TodayPage() {
               {shifts.isLoading ? (
                 <Skeleton className="h-[148px] bg-paper-2" />
               ) : mine ? (
-                <div className="grid gap-3">
-                  <p className="flex items-center gap-2 text-[13px] font-semibold text-ok">
-                    <MapPin className="size-4" strokeWidth={1.6} aria-hidden />
-                    {mineClocked ? "You are clocked in" : "Clock in at the shift location"}
-                  </p>
-                  <div className="rounded-card border border-dashed border-rule bg-paper-2 px-3.5 py-3">
-                    <p className="text-[13px] text-ink-muted">Your Shift</p>
-                    <p className="num text-[30px] leading-[1.1] tracking-tight">
-                      {fmtTime(mine.startTime)} – {fmtTime(mine.endTime)}
-                    </p>
-                  </div>
-                  {geoError || punchError ? <ErrorNote error={geoError ? new Error(geoError) : punchError} /> : null}
-                  {mineClocked ? (
-                    <Button
-                      variant="outline"
-                      loading={clockOut.isPending}
-                      className="min-h-14 text-[17px]"
-                      onClick={() => {
-                        clockOut.reset();
-                        clockOut.mutate({ shiftId: mine._id }, { onSuccess: () => clocked.remove(mine._id) });
-                      }}
-                    >
-                      Clock Out
-                    </Button>
-                  ) : (
-                    <Button variant="stamp" loading={clockIn.isPending} className="min-h-14 text-[17px]" onClick={() => onClockIn(mine._id)}>
-                      Clock In
-                    </Button>
-                  )}
-                </div>
+                <PunchControls shift={mine} />
               ) : (
                 <p className="text-[14px] text-ink-muted">You have no shift left today. Open shifts you can claim are listed below.</p>
               )}
@@ -258,7 +191,7 @@ export default function TodayPage() {
                       <b className="num block text-[15px]">
                         {isSameDay(s.startTime, now) ? "Today" : fmtDay(s.startTime)} {fmtTime(s.startTime)}–{fmtTime(s.endTime)}
                       </b>
-                      {isLongShift(s) && <span className="text-[13px] text-stamp-red">Over 8 h</span>}
+                      {isLongShift(s) && <span className="text-[13px] text-stamp-red">Over 8&nbsp;h</span>}
                     </div>
                     <Button
                       loading={claim.isPending && claim.variables === s._id}

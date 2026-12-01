@@ -1,39 +1,36 @@
-import { signToken } from "@/lib/auth";
-import { connectDB } from "@/lib/mongodb";
-import User from "@/models/User";
-import bcrypt from "bcryptjs";
 import { NextResponse } from "next/server";
+import bcrypt from "bcryptjs";
+import { connectDB } from "@/lib/mongodb";
+import { checkRateLimit } from "@/lib/rateLimiter";
+import { sessionCookie, signToken } from "@/lib/auth";
+import { clientIp, fail, readBody, route } from "@/lib/api-helpers";
+import { LoginBody } from "@/lib/validation";
+import User from "@/models/User";
 
+// Compared against when the email is unknown, so a missing account takes as long to reject as a wrong password.
+const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 10);
 
-export async function POST(req:Request) {
-    try {
-        await connectDB();
-        const { email, password } = await req.json();
-        if (!email || !password) {
-            return new Response(JSON.stringify({ error: "Email and password are required" }), { status: 400 });
-        }
-        const user = await User.findOne({ email });
-        if (!user) {
-            return new Response(JSON.stringify({ error: "Invalid email or password" }), { status: 401 });
-        }
+export const POST = route("login", async (req: Request) => {
+  const body = await readBody(req, LoginBody);
+  if (!body.ok) return body.res;
+  const { email, password } = body.data;
 
-        const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) {
-            return new Response(JSON.stringify({ error: "Invalid email or password" }), { status: 401 });
-        }
-        const token = await signToken({
-            userId: user._id.toString(),
-            role: user.role,
-            companyId: user.companyId.toString(),
-        });
+  // 10 tries a minute per address and email slows password guessing without locking real users out.
+  const allowed = await checkRateLimit(`rate-limit:login:${clientIp(req)}:${email}`, 10, 60);
+  if (!allowed) return fail(429, "Too many sign-in attempts. Wait a minute and try again.");
 
-        return NextResponse.json({
-            message: "Login successful",
-            token,
-            user: { name: user.name, email: user.email, role: user.role },
-        });
+  await connectDB();
+  // Case-insensitive match, so accounts created with a capital letter still sign in.
+  const user = await User.findOne({ email }).collation({ locale: "en", strength: 2 });
+  const ok = await bcrypt.compare(password, user?.password ?? DUMMY_HASH);
+  if (!user || !ok) return fail(401, "Invalid email or password");
 
-    } catch (error) {
-        console.log(error);
-    }
-}
+  const token = await signToken({ userId: user._id.toString(), role: user.role, companyId: user.companyId.toString() });
+  const res = NextResponse.json({
+    message: "Login successful",
+    token, // kept for scripts and API clients; the browser uses the HttpOnly cookie below
+    user: { _id: user._id.toString(), name: user.name, email: user.email, role: user.role },
+  });
+  res.cookies.set(sessionCookie(token));
+  return res;
+});

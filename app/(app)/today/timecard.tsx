@@ -82,7 +82,7 @@ export function TimeCard({
           <span className="num whitespace-nowrap text-[15px] font-medium">
             {fmtTime(shift.startTime)} – {fmtTime(shift.endTime)}
           </span>
-          {isLongShift(shift) && <span className="stamp text-stamp-red">Over 8 h</span>}
+          {isLongShift(shift) && <span className="stamp text-stamp-red">Over 8&nbsp;h</span>}
         </Row>
         {open ? (
           <Row label="Who" open>

@@ -16,7 +16,9 @@ export const viewport: Viewport = { themeColor: "#1F2B27", colorScheme: "dark" }
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${sans.variable} ${mono.variable} h-full`}>
-      <body className="min-h-full">
+      {/* Browser extensions (antivirus, password managers) add attributes to <body> before React loads.
+          suppressHydrationWarning silences that mismatch for this element only; it hides nothing in our own components. */}
+      <body className="min-h-full" suppressHydrationWarning>
         <Providers>{children}</Providers>
       </body>
     </html>

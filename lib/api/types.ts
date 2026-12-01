@@ -1,46 +1,31 @@
-/** Shapes below come straight from API_CONTRACT.md. Only what the built pages use is declared. */
-export type Role = "admin" | "manager" | "employee";
-export type ShiftStatus = "scheduled" | "open" | "claimed" | "completed" | "cancelled";
+import type { z } from "zod";
+import type {
+  AnalyticsDaySchema,
+  AttendanceEventSchema,
+  AttendanceRecordSchema,
+  AuthResponseSchema,
+  EmployeeSchema,
+  LeaderboardEntrySchema,
+  LocationSchema,
+  NewShiftForm,
+  PersonRefSchema,
+  RoleSchema,
+  SessionUserSchema,
+  ShiftSchema,
+  ShiftStatusSchema,
+} from "./schemas";
 
-export interface SessionUser {
-  name: string;
-  email: string;
-  role: Role;
-}
-
-export interface AuthResponse {
-  message: string;
-  token: string;
-  user: SessionUser;
-}
-
-export interface PersonRef {
-  _id: string;
-  name: string;
-  email: string;
-}
-
-/** GET /api/shifts populates assignedTo; write endpoints return a bare id. locationId is never populated. */
-export interface Shift {
-  _id: string;
-  companyId: string;
-  locationId: string;
-  assignedTo: PersonRef | string | null;
-  startTime: string;
-  endTime: string;
-  status: ShiftStatus;
-  createdBy: string;
-}
-
-/** One frame of GET /api/attendance/live. */
-export interface AttendanceEvent {
-  employeeId: string;
-  shiftId: string;
-  status: "clocked-in" | "clocked-out";
-  time: string;
-}
-
-export interface LeaderboardEntry {
-  user: PersonRef | null;
-  score: number;
-}
+/** Every type is derived from its schema in schemas.ts, so the check and the type are one thing. */
+export type Role = z.infer<typeof RoleSchema>;
+export type ShiftStatus = z.infer<typeof ShiftStatusSchema>;
+export type SessionUser = z.infer<typeof SessionUserSchema>;
+export type AuthResponse = z.infer<typeof AuthResponseSchema>;
+export type PersonRef = z.infer<typeof PersonRefSchema>;
+export type Employee = z.infer<typeof EmployeeSchema>;
+export type Location = z.infer<typeof LocationSchema>;
+export type Shift = z.infer<typeof ShiftSchema>;
+export type AttendanceEvent = z.infer<typeof AttendanceEventSchema>;
+export type AttendanceRecord = z.infer<typeof AttendanceRecordSchema>;
+export type AnalyticsDay = z.infer<typeof AnalyticsDaySchema>;
+export type LeaderboardEntry = z.infer<typeof LeaderboardEntrySchema>;
+export type NewShiftInput = z.output<typeof NewShiftForm>;

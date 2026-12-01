@@ -1,33 +1,36 @@
 import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/mongodb";
+import { fail, getAuth, readBody, route } from "@/lib/api-helpers";
+import { AddLocationBody } from "@/lib/validation";
 import Location from "@/models/Location";
-import redis from "@/lib/redis";
 
-export async function POST(req: Request) {
-  try {
-    await connectDB();
+// List the caller's company locations (all roles).
+export const GET = route("list locations", async (req: Request) => {
+  const auth = getAuth(req);
+  if (!auth) return fail(401, "No token provided");
 
-    const role = req.headers.get("x-user-role");
-    const companyId = req.headers.get("x-company-id");
+  await connectDB();
+  const locations = await Location.find({ companyId: auth.companyId }).sort({ name: 1 });
+  return NextResponse.json({ locations });
+});
 
-    if (role !== "admin") {
-      return NextResponse.json({ error: "Only admin can add locations" }, { status: 403 });
-    }
+// Add a location (admin only). Clock-in distance is measured against these coordinates.
+export const POST = route("add location", async (req: Request) => {
+  const auth = getAuth(req);
+  if (!auth) return fail(401, "No token provided");
+  if (auth.role !== "admin") return fail(403, "Only admin can add locations");
 
-    const { name, latitude, longitude, radiusMeters } = await req.json();
+  const body = await readBody(req, AddLocationBody);
+  if (!body.ok) return body.res;
+  const { name, latitude, longitude, radiusMeters } = body.data;
 
-    const location = await Location.create({
-      name,
-      companyId,
-      latitude,
-      longitude,
-      radiusMeters: radiusMeters || 100,
-    });
-    await redis.geoadd("geo:locations", longitude, latitude, location._id.toString());
-
-    return NextResponse.json({ message: "Location created", location });
-  } catch (err) {
-    console.error("Create location error:", err);
-    return NextResponse.json({ error: "Something went wrong" }, { status: 500 });
-  }
-}
+  await connectDB();
+  const location = await Location.create({
+    name,
+    companyId: auth.companyId,
+    latitude,
+    longitude,
+    radiusMeters: radiusMeters ?? 100,
+  });
+  return NextResponse.json({ message: "Location created", location });
+});

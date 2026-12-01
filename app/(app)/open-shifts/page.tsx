@@ -3,13 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, EmptyState, ErrorNote, Skeleton } from "@/components/ui";
 import { useAuth } from "@/lib/auth-context";
-import { useClaimShift, useReleaseShift, useShifts } from "@/lib/api/hooks";
+import { useClaimShift, useLocationNames, useReleaseShift, useShifts } from "@/lib/api/hooks";
 import type { Shift } from "@/lib/api/types";
 import { assigneeId, assigneeOf, dayLabel, fmtHours, fmtTime, hoursBetween, isLongShift } from "@/lib/time";
 
 export default function OpenShiftsPage() {
   const { me } = useAuth();
   const shifts = useShifts();
+  const places = useLocationNames();
   const meRef = me ? { _id: me._id, name: me.name, email: me.email } : null;
   const claim = useClaimShift(meRef);
   const release = useReleaseShift();
@@ -124,8 +125,9 @@ export default function OpenShiftsPage() {
                               <span className="ml-3 text-[14px] text-ink-muted">{fmtHours(hoursBetween(s.startTime, s.endTime))}</span>
                             </p>
                             <p className="flex flex-wrap items-center gap-2 text-[13px] text-ink-muted">
+                              {places.get(s.locationId) && <span className="font-semibold text-ink">{places.get(s.locationId)}</span>}
                               {who}
-                              {isLongShift(s) && <span className="stamp text-stamp-red">Over 8 h</span>}
+                              {isLongShift(s) && <span className="stamp text-stamp-red">Over 8&nbsp;h</span>}
                             </p>
                           </div>
                           <Button

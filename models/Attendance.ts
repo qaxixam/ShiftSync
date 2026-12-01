@@ -20,4 +20,8 @@ const AttendanceSchema = new Schema(
   { timestamps: true }
 );
 
+// One record per person per shift. This is what stops a double tap from clocking in twice.
+AttendanceSchema.index({ employeeId: 1, shiftId: 1 }, { unique: true });
+AttendanceSchema.index({ companyId: 1, clockInTime: -1 });
+
 export default models.Attendance || model("Attendance", AttendanceSchema);

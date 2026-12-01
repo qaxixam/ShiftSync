@@ -17,12 +17,44 @@ export const isSameDay = (a: string | number | Date, b: string | number | Date) 
 export const hoursBetween = (a: string | number | Date, b: string | number | Date) =>
   (new Date(b).getTime() - new Date(a).getTime()) / 36e5;
 
-export const fmtHours = (h: number) => `${(Math.round(h * 10) / 10).toString()} h`;
+/** Non-breaking space keeps the number and its unit on one line. */
+export const fmtHours = (h: number) => `${(Math.round(h * 10) / 10).toString()} h`;
 
 export function fmtDuration(ms: number) {
   const m = Math.max(0, Math.round(ms / 60000));
   const h = Math.floor(m / 60);
   return h ? `${h} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`;
+}
+
+/** Monday 00:00 of the week containing d, in local time. */
+export function startOfWeek(d: Date) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+}
+
+export function addDays(d: Date, n: number) {
+  const x = new Date(d);
+  x.setDate(x.getDate() + n);
+  return x;
+}
+
+/** "2026-11-16" for a local date. Used in links, so it never depends on the visitor's locale. */
+export const toDayKey = (d: Date) => toLocalInput(d).slice(0, 10);
+
+/** Reads "2026-11-16" back into a local date, or null when it isn't a real calendar date. */
+export function parseDayKey(s: string | null): Date | null {
+  const m = s ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(s) : null;
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return toDayKey(d) === s ? d : null; // rejects 2026-02-31 and the like
+}
+
+/** Value for an <input type="datetime-local">, in local time. */
+export function toLocalInput(d: Date) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /** "Today", "Tomorrow", or "Wed 18 Nov". */

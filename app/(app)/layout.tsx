@@ -10,11 +10,15 @@ import { Skeleton } from "@/components/ui";
 /** Only pages that exist are listed. Each new page adds its entry here. */
 const NAV = [
   { href: "/today", label: "Today" },
+  { href: "/roster", label: "Roster" },
   { href: "/open-shifts", label: "Open Shifts" },
+  { href: "/attendance", label: "Attendance" },
+  { href: "/team", label: "Team", manage: true },
+  { href: "/locations", label: "Locations" },
 ];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { state, me, signOut } = useAuth();
+  const { state, me, canManage, signOut } = useAuth();
   const path = usePathname();
   const router = useRouter();
 
@@ -47,8 +51,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </svg>
           ShiftSync
         </p>
-        <nav aria-label="Main" className="flex gap-1">
-          {NAV.map(({ href, label }) => {
+        {/* On a phone the menu gets its own row and scrolls sideways inside itself; the page never gets wider than the screen. */}
+        <nav
+          aria-label="Main"
+          className="order-last -mx-1 flex w-full gap-1 overflow-x-auto px-1 pb-1 lg:order-none lg:mx-0 lg:w-auto lg:overflow-visible lg:p-0"
+        >
+          {NAV.filter((n) => !n.manage || canManage).map(({ href, label }) => {
             const active = path.startsWith(href);
             return (
               <Link
@@ -56,7 +64,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 href={href}
                 aria-current={active ? "page" : undefined}
                 className={clsx(
-                  "inline-flex min-h-11 items-center rounded-card px-4 font-semibold transition-colors duration-150",
+                  "inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-card px-4 font-semibold transition-colors duration-150",
                   active ? "bg-paper text-ink" : "text-on-desk-muted hover:bg-desk-2 hover:text-on-desk",
                 )}
               >
@@ -77,7 +85,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </button>
         </div>
       </header>
-      <div id="main">{children}</div>
+      <main id="main">{children}</main>
     </div>
   );
 }

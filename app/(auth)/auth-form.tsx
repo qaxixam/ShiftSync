@@ -5,6 +5,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Button, ErrorNote, Field, inputCls } from "@/components/ui";
 import { login, register } from "@/lib/api/hooks";
+import { LoginForm, RegisterForm } from "@/lib/api/schemas";
+import type { AuthResponse } from "@/lib/api/types";
+import { fieldProps, validateForm, type FormErrors } from "@/lib/forms";
 import { useAuth } from "@/lib/auth-context";
 
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
@@ -12,28 +15,37 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const router = useRouter();
   const { signIn, state } = useAuth();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const [error, setError] = useState<unknown>(null); // a problem reported by the server
+  const [errors, setErrors] = useState<FormErrors>({}); // problems found in the form before sending
 
   useEffect(() => {
     if (state.status === "authed") router.replace("/today");
   }, [state.status, router]);
 
-  async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const f = new FormData(e.currentTarget);
-    const text = (k: string) => String(f.get(k) ?? "").trim();
-    const password = String(f.get("password") ?? "");
+  async function submit(call: () => Promise<AuthResponse>) {
+    setErrors({});
     setBusy(true);
-    setError(null);
     try {
-      const res = isLogin
-        ? await login({ email: text("email"), password })
-        : await register({ name: text("name"), email: text("email"), password, companyName: text("companyName") });
-      signIn(res);
+      signIn((await call()).user);
       router.replace("/today");
     } catch (err) {
       setError(err);
       setBusy(false);
+    }
+  }
+
+  function onSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+    const form = e.currentTarget;
+    if (isLogin) {
+      const checked = validateForm(LoginForm, form);
+      if (!checked.ok) return setErrors(checked.errors);
+      void submit(() => login(checked.data));
+    } else {
+      const checked = validateForm(RegisterForm, form);
+      if (!checked.ok) return setErrors(checked.errors);
+      void submit(() => register(checked.data));
     }
   }
 
@@ -72,7 +84,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
       </section>
 
       <section className="order-1 lg:order-2">
-        <form onSubmit={onSubmit} className="rounded-card bg-paper text-ink shadow-[0_1px_0_#00000040]">
+        <form onSubmit={onSubmit} noValidate className="rounded-card bg-paper text-ink shadow-[0_1px_0_#00000040]">
           <header className="flex items-start justify-between px-5 pb-3 pt-5">
             <h2 className="text-[22px] font-bold leading-tight tracking-tight">
               {isLogin ? "Sign In" : "Create Your Company"}
@@ -85,20 +97,33 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           <div className="space-y-4 px-5 py-5">
             {!isLogin && (
               <>
-                <Field label="Your Name">
-                  <input name="name" required autoComplete="name" className={inputCls} />
+                <Field label="Your Name" name="name" error={errors.name}>
+                  <input {...fieldProps(errors, "name")} required autoComplete="name" className={inputCls} />
                 </Field>
-                <Field label="Company Name">
-                  <input name="companyName" required autoComplete="organization" className={inputCls} />
+                <Field label="Company Name" name="companyName" error={errors.companyName}>
+                  <input {...fieldProps(errors, "companyName")} required autoComplete="organization" className={inputCls} />
                 </Field>
               </>
             )}
-            <Field label="Email">
-              <input name="email" type="email" required autoComplete="email" spellCheck={false} placeholder="you@company.com…" className={inputCls} />
-            </Field>
-            <Field label="Password">
+            <Field label="Email" name="email" error={errors.email}>
               <input
-                name="password"
+                {...fieldProps(errors, "email")}
+                type="email"
+                required
+                autoComplete="email"
+                spellCheck={false}
+                placeholder="you@company.com…"
+                className={inputCls}
+              />
+            </Field>
+            <Field
+              label="Password"
+              name="password"
+              error={errors.password}
+              hint={isLogin ? undefined : "At least 8 characters."}
+            >
+              <input
+                {...fieldProps(errors, "password")}
                 type="password"
                 required
                 autoComplete={isLogin ? "current-password" : "new-password"}

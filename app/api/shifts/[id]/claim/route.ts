@@ -1,61 +1,30 @@
 import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/mongodb";
 import redis from "@/lib/redis";
-import Shift from "@/models/Shift";
 import { enqueueNotification } from "@/lib/queue";
+import { bestEffort, fail, getAuth, route, shiftsCacheKey } from "@/lib/api-helpers";
+import { isObjectId } from "@/lib/validation";
+import Shift from "@/models/Shift";
 
-export async function POST(
-  req: Request,
-   { params }: { params: Promise<{ id: string }> }
-) {
-  try {
-    await connectDB();
-    const userId = req.headers.get("x-user-id");
-    const companyId = req.headers.get("x-company-id");
-   const { id } = await params;
-   const shiftId = id;
+// Claim an open shift. The update is a single atomic "only if still open" step in MongoDB,
+// so when two people claim at once exactly one wins and the other gets a clear 409.
+export const POST = route("claim shift", async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
+  const auth = getAuth(req);
+  if (!auth) return fail(401, "No token provided");
+  const { id } = await params;
+  if (!isObjectId(id)) return fail(400, "Invalid shift id");
 
-    const lockKey = `lock:shift:${shiftId}`;
+  await connectDB();
+  const shift = await Shift.findOneAndUpdate(
+    { _id: id, companyId: auth.companyId, status: "open", endTime: { $gt: new Date() } },
+    { assignedTo: auth.userId, status: "scheduled" },
+    { new: true },
+  );
+  if (!shift) return fail(409, "This shift is no longer available");
 
-    // Lock lagane ki koshish karo
-    const acquired = await redis.set(lockKey, userId as string, "PX", 5000, "NX");
-
-    if (!acquired) {
-      return NextResponse.json(
-        { error: "Someone else is claiming this shift right now, try again" },
-        { status: 409 }
-      );
-    }
-
-    try {
-      const shift = await Shift.findById(shiftId);
-
-      if (!shift || shift.status !== "open") {
-        return NextResponse.json(
-          { error: "This shift is no longer available" },
-          { status: 409 }
-        );
-      }
-
-      shift.assignedTo = userId;
-      shift.status = "scheduled";
-      await shift.save();
-      await enqueueNotification({
-              type: "shift-claimed",
-              shiftId,
-              claimedBy: userId,
-              time: new Date(),
-            });   
-
-      await redis.del(`shifts:${companyId}`);
-
-      return NextResponse.json({ message: "Shift claimed successfully", shift });
-    } finally {
-      // Lock hamesha release karo, chahe success ho ya error
-      await redis.del(lockKey);
-    }
-  } catch (err) {
-    console.error("Claim shift error:", err);
-    return NextResponse.json({ error: "Something went wrong" }, { status: 500 });
-  }
-}
+  await bestEffort("queue claim notification", () =>
+    enqueueNotification({ type: "shift-claimed", shiftId: id, claimedBy: auth.userId, time: new Date() }),
+  );
+  await bestEffort("clear shifts cache", () => redis.del(shiftsCacheKey(auth.companyId)));
+  return NextResponse.json({ message: "Shift claimed successfully", shift });
+});

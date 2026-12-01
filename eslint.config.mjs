@@ -12,6 +12,11 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Not our application code: installed agent skills and the design exploration mockups.
+    ".claude/**",
+    ".agents/**",
+    "design-directions/**",
+    "coverage/**",
   ]),
 ]);
 

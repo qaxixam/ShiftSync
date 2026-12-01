@@ -17,4 +17,7 @@ const ShiftSchema = new Schema(
   { timestamps: true }
 );
 
+// The shift list and the roster both read a company's shifts in time order.
+ShiftSchema.index({ companyId: 1, startTime: 1 });
+
 export default models.Shift || model("Shift", ShiftSchema);

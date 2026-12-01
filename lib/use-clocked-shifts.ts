@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 const KEY = "shiftsync.clockedIn";
+const EVENT = "shiftsync:clocked";
 
 function read(): string[] {
   try {
@@ -13,27 +14,31 @@ function read(): string[] {
   }
 }
 
+function write(ids: string[]) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(ids));
+  } catch {}
+  // Tell every other copy of this hook on the page.
+  window.dispatchEvent(new Event(EVENT));
+}
+
 /** The API cannot say which shifts you are clocked into, so this device remembers it. */
 export function useClockedShifts() {
   const [ids, setIds] = useState<string[]>([]);
 
-  // localStorage is only readable after hydration.
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => setIds(read()), []);
-
-  const set = useCallback((fn: (prev: string[]) => string[]) => {
-    setIds((prev) => {
-      const next = fn(prev);
-      try {
-        localStorage.setItem(KEY, JSON.stringify(next));
-      } catch {}
-      return next;
-    });
+  useEffect(() => {
+    const sync = () => setIds(read());
+    sync();
+    window.addEventListener(EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
   }, []);
 
-  return {
-    ids,
-    add: (id: string) => set((p) => [...new Set([...p, id])]),
-    remove: (id: string) => set((p) => p.filter((x) => x !== id)),
-  };
+  const add = useCallback((id: string) => write([...new Set([...read(), id])]), []);
+  const remove = useCallback((id: string) => write(read().filter((x) => x !== id)), []);
+
+  return { ids, add, remove };
 }

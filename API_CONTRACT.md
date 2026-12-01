@@ -1,265 +1,244 @@
 # ShiftSync API Contract
 
-Derived only from the code in `app/api/**/route.ts`, `middleware.ts`, `lib/*` and `models/*`.
-Anything the code does not make clear is listed in [Section 6](#6-unclear-or-not-determinable-from-code) instead of being guessed.
+What each route accepts and returns, derived from the code in `app/api/**/route.ts`, `proxy.ts`, `lib/*`
+and `models/*`. Anything the code leaves open is listed in [Section 7](#7-open-questions-and-limits) instead of guessed.
+Request checks live in `lib/validation.ts`; the frontend's copy of the response shapes is `lib/api/schemas.ts`.
 
 ---
 
 ## 1. Conventions
 
-### Base
-- All routes live under `/api` in the same Next.js app. No CORS configuration exists in the repo.
-- Request and response bodies are JSON unless stated otherwise.
+- All routes are under `/api`, in the same Next.js app as the interface. There is no CORS configuration.
+- Bodies are JSON. Dates are ISO strings.
+- **Every error has one shape:** `{ "error": "plain sentence" }`.
 
-### Authentication (`middleware.ts`)
-- Matcher: `/api/:path*`.
-- **Public** (no token): `POST /api/auth/register`, `POST /api/auth/login`. Every other route, including `GET /api/test`, requires a token.
-- Header: `Authorization: Bearer <token>`. The token is read as `header.split(" ")[1]`, so the scheme word is not checked.
-- Token: JWT, HS256, expires in 7 days, signed with `JWT_SECRET`. Payload: `{ userId, role, companyId }`.
-- On success the middleware sets `x-user-id`, `x-user-role`, `x-company-id` on the request. Route handlers trust these headers.
+### Authentication (`proxy.ts`)
+
+`proxy.ts` runs before every request.
+
+- **Credential:** a `shiftsync_token` cookie, or an `Authorization: Bearer <token>` header (for scripts and
+  other clients). The cookie wins if both are present.
+- The cookie is set by login and register: `HttpOnly`, `SameSite=Lax`, `Path=/`, 7 days, and `Secure` in production.
+- The token is a JWT (HS256, 7 days) with payload `{ userId, role, companyId }`. A token that is signed with
+  another secret, expired, `alg: none`, or missing any of the three fields is rejected.
+- After verifying, the proxy writes `x-user-id`, `x-user-role` and `x-company-id` for the route to read. It
+  overwrites any such headers the client sent, so they can be trusted.
+- **Open routes** (no credential needed): `POST /api/auth/login`, `POST /api/auth/register`,
+  `POST /api/auth/logout`, `GET /api/health`. Everything else needs one.
 
 | Case | Status | Body |
 |---|---|---|
-| No `Authorization` header, or no second word | 401 | `{ "error": "No token provided" }` |
-| Token invalid, tampered or expired | 401 | `{ "error": "Invalid token" }` |
+| No cookie and no Bearer header | 401 | `{ "error": "No token provided" }` |
+| Token invalid or expired (the cookie is also cleared) | 401 | `{ "error": "Invalid token" }` |
+| A write (`POST`, `PATCH`, …) whose `Origin` header names a different site | 403 | `{ "error": "Cross-site request blocked" }` |
+
+The cross-site check compares `Origin` with `X-Forwarded-Host` (or `Host`). A request with no `Origin`
+(curl, server to server) is allowed, and reads (`GET`, `HEAD`, `OPTIONS`) are never blocked by it.
+
+**Pages** are protected by the same proxy: a signed-out visitor to any page is redirected to `/login`
+(a forged or expired cookie is dropped on the way), and a signed-in visitor to `/login` or `/register`
+is redirected to `/today`.
 
 ### Roles
-`admin`, `manager`, `employee`. Roles are checked inside individual routes, not in the middleware. "All roles" below means any valid token.
 
-### Generic 500
-Most routes catch every exception and return `500` with `{ "error": "Something went wrong" }` (register uses `"Internal Server Error"`). Validation failures from Mongoose, invalid ObjectIds and Redis failures all end up here.
+`admin`, `manager`, `employee`. Checked inside each route, from the token. "All roles" means any valid credential.
+
+### Validation errors (400)
+
+A body that fails its checks gets `400` with every problem in one sentence, `field: message` separated by `; `
+(for example `endTime: endTime must be after startTime`). A body that is not JSON gets
+`{ "error": "The request body must be valid JSON" }`. Ids in the path or body must be valid MongoDB ObjectIds.
+
+### Rate limits (429)
+
+| Where | Limit |
+|---|---|
+| `POST /api/auth/login` | 10 a minute per client address and email |
+| `POST /api/auth/register` | 5 an hour per client address |
+| `POST /api/attendance/clock-in` | 5 a minute per user (failed attempts count) |
+
+### Unexpected errors (500)
+
+`{ "error": "Something went wrong" }`. The cause is logged on the server and never sent to the client.
+Work that should not undo a finished write (clearing the cache, queueing a notification, broadcasting a
+live event, updating the daily counts) is best-effort: if it fails it is logged and the request still succeeds.
 
 ---
 
-## 2. Data shapes (from `models/*`)
+## 2. Data shapes (`models/*`)
 
-All documents also carry `_id`, `createdAt`, `updatedAt`, `__v` (Mongoose defaults and `timestamps: true`). Dates are serialized as ISO strings.
+Documents also carry `_id`, `createdAt`, `updatedAt`, `__v`.
 
-| Model | Fields |
-|---|---|
-| User | `name`, `email` (unique), `password` (bcrypt hash, never returned by any route), `role` (`admin`\|`manager`\|`employee`), `companyId` |
-| Company | `name`, `createdBy` (User id) |
-| Location | `name`, `companyId`, `latitude`, `longitude`, `radiusMeters` (default 100) |
-| Shift | `companyId`, `locationId`, `assignedTo` (User id or `null`), `startTime`, `endTime`, `status` (`scheduled`\|`open`\|`claimed`\|`completed`\|`cancelled`, default `scheduled`), `createdBy` |
-| Attendance | `employeeId`, `shiftId`, `companyId`, `clockInTime`, `clockOutTime`, `clockInLocation { latitude, longitude }`, `status` (`clocked-in`\|`clocked-out`, default `clocked-in`) |
+| Model | Fields | Indexes |
+|---|---|---|
+| User | `name`, `email` (unique), `password` (bcrypt hash, never returned), `role`, `companyId` | email unique |
+| Company | `name`, `createdBy` | |
+| Location | `name`, `companyId`, `latitude`, `longitude`, `radiusMeters` (default 100) | |
+| Shift | `companyId`, `locationId`, `assignedTo` (User id or `null`), `startTime`, `endTime`, `status` (`scheduled`, `open`, `claimed`, `completed`, `cancelled`), `createdBy` | `companyId + startTime` |
+| Attendance | `employeeId`, `shiftId`, `companyId`, `clockInTime`, `clockOutTime`, `clockInLocation { latitude, longitude }`, `status` (`clocked-in`, `clocked-out`) | `employeeId + shiftId` **unique**; `companyId + clockInTime` |
+
+Emails are stored lower-cased and trimmed; lookups ignore case, so accounts created with capitals still sign in.
 
 ---
 
 ## 3. Auth routes
 
 ### POST `/api/auth/register`
-- **Auth:** public. Creates a company and its first user, who always gets role `admin`.
-- **Body:** `{ name, email, password, companyName }`. All four are required (truthy check).
-- **200:**
-  ```json
-  { "message": "Registered successfully", "token": "<jwt>", "user": { "name": "", "email": "", "role": "admin" } }
-  ```
-- **Errors:**
-  | Status | Body | When |
-  |---|---|---|
-  | 400 | `{ "error": "All fields are required" }` | Any field missing or empty |
-  | 400 | `{ "error": "User already exists" }` | Email already registered |
-  | 500 | `{ "error": "Internal Server Error" }` | Any other exception |
+- **Auth:** open. Creates a company and its first user, who is its `admin`, and signs them in.
+- **Body:** `{ name, email, password, companyName }`. Password 8 to 128 characters.
+- **200:** `{ message, token, user: { _id, name, email, role } }` and the session cookie.
+- **Errors:** 400 validation · 409 `An account with this email already exists` (also when two sign-ups race) · 429 · 500.
+  If creating the user fails, the empty company is removed.
 
 ### POST `/api/auth/login`
-- **Auth:** public.
+- **Auth:** open.
 - **Body:** `{ email, password }`.
-- **200:**
-  ```json
-  { "message": "Login successful", "token": "<jwt>", "user": { "name": "", "email": "", "role": "admin|manager|employee" } }
-  ```
-  The user's `_id` and `companyId` are not in the body; they are only inside the token payload.
-- **Errors:**
-  | Status | Body | When |
-  |---|---|---|
-  | 400 | `{ "error": "Email and password are required" }` | Either field missing |
-  | 401 | `{ "error": "Invalid email or password" }` | Unknown email, or wrong password (same message for both) |
-  | unclear | none | Any exception (see Section 6) |
+- **200:** `{ message: "Login successful", token, user: { _id, name, email, role } }` and the session cookie.
+  The `token` in the body is for scripts; the browser never reads it.
+- **Errors:** 400 validation · 401 `Invalid email or password` (the same sentence for an unknown email and a wrong
+  password, and both take the same time) · 429 `Too many sign-in attempts. Wait a minute and try again.` · 500.
 
-  The 400 and 401 bodies are built with `new Response(JSON.stringify(...))` with no explicit `Content-Type`, unlike other routes that use `NextResponse.json`.
+### POST `/api/auth/logout`
+- **Auth:** open (it only clears the cookie). **200:** `{ message: "Signed out" }`. Safe to call when signed out.
+
+### GET `/api/auth/me`
+- **Auth:** all roles. The current user **from the database**, not the token.
+- **200:** `{ user: { _id, name, email, role } }`.
+- **Errors:** 401 from the proxy, or `This account no longer exists` (the cookie is cleared) · 500.
+
+### GET `/api/health`
+- **Auth:** open. Pings MongoDB and Redis.
+- **200:** `{ "status": "ok" }` · **503:** `{ "status": "down" }`. Reveals nothing else.
 
 ---
 
-## 4. Resource routes
+## 4. People, locations, shifts
+
+### GET `/api/employees`
+- **Auth:** `admin`, `manager`. **200:** `{ employees: [ { _id, name, email, role, createdAt } ] }`, the caller's company, by name.
+- **Errors:** 403 `Only admin or manager can list employees` · 500.
 
 ### POST `/api/employees`
-- **Auth:** `admin` only.
-- **Body:** `{ name, email, password, newRole }`. `newRole` must be `manager` or `employee`. The user is created in the caller's company.
-- **200:**
-  ```json
-  { "message": "Employee added", "user": { "name": "", "email": "", "role": "manager|employee" } }
-  ```
-  The new user's `_id` is not returned.
-- **Errors:**
-  | Status | Body | When |
-  |---|---|---|
-  | 403 | `{ "error": "Only admin can add employees" }` | Caller is not admin |
-  | 400 | `{ "error": "Invalid role" }` | `newRole` is not `manager` or `employee` |
-  | 500 | generic | Missing `password`, missing `name` or `email`, and other exceptions |
+- **Auth:** `admin`. **Body:** `{ name, email, password, newRole }`; `newRole` is `manager` or `employee`.
+- **200:** `{ message: "Employee added", user: { _id, name, email, role } }`.
+- **Errors:** 400 validation (including `newRole: admin`) · 403 `Only admin can add employees` · 409 `An account with this email already exists` · 500.
+
+### GET `/api/locations`
+- **Auth:** all roles. **200:** `{ locations: [ <Location> ] }`, the caller's company, by name.
 
 ### POST `/api/locations`
-- **Auth:** `admin` only.
-- **Body:** `{ name, latitude, longitude, radiusMeters? }`. `radiusMeters` falls back to 100 when falsy (so `0` also becomes 100).
-- **200:** `{ "message": "Location created", "location": <Location> }`
-- **Side effect:** adds the location to the Redis geo set `geo:locations` (a single set shared by all companies).
-- **Errors:**
-  | Status | Body | When |
-  |---|---|---|
-  | 403 | `{ "error": "Only admin can add locations" }` | Caller is not admin |
-  | 500 | generic | Missing required fields, Redis failure, etc. |
-
-### POST `/api/shifts`
-- **Auth:** `admin` or `manager`.
-- **Body:** `{ locationId, assignedTo?, startTime, endTime }`. `assignedTo` defaults to `null`. `status` is not accepted; it is always the default `scheduled`.
-- **200:** `{ "message": "Shift created", "shift": <Shift> }`. Here `assignedTo` is a bare id string or `null` (not populated).
-- **Side effect:** deletes the Redis cache key `shifts:<companyId>`.
-- **Errors:**
-  | Status | Body | When |
-  |---|---|---|
-  | 403 | `{ "error": "Only admin or manager can create shifts" }` | Caller is an employee |
-  | 500 | generic | Missing `locationId`, `startTime` or `endTime`, unparseable date, invalid ObjectId |
+- **Auth:** `admin`. **Body:** `{ name, latitude, longitude, radiusMeters? }`. Latitude -90 to 90, longitude -180 to 180,
+  radius a whole number from 10 to 5000, default 100.
+- **200:** `{ message: "Location created", location }`.
+- **Errors:** 400 validation · 403 `Only admin can add locations` · 500.
 
 ### GET `/api/shifts`
-- **Auth:** all roles. No filtering, pagination or sorting parameters. Returns every shift in the caller's company.
-- **200:**
-  ```json
-  { "shifts": [ { "...Shift fields", "assignedTo": { "_id": "", "name": "", "email": "" } | null } ], "fromCache": false }
-  ```
-  - `assignedTo` is populated with `name` and `email` only.
-  - `locationId` is **not** populated; it is a bare id.
-  - Results are cached in Redis for 60 seconds under `shifts:<companyId>`. A cache hit returns `fromCache: true`.
-- **Errors:** 500 generic.
+- **Auth:** all roles. Every shift in the caller's company, by start time. No paging or filtering.
+- **200:** `{ shifts: [ { …Shift, assignedTo: { _id, name, email } | null } ], fromCache }`. `locationId` is a bare id.
+  Cached in Redis for 60 seconds per company (`fromCache: true` on a hit); every route that changes shifts clears it.
+  If Redis is down the list is read from MongoDB.
 
-### PATCH `/api/shifts/:id/open`
-- **Auth:** any valid token, but the caller must be the shift's current assignee. No body.
-- **Effect:** sets `status` to `open`. `assignedTo` is left unchanged.
-- **200:** `{ "message": "Shift marked as open", "shift": <Shift> }` (`assignedTo` is a bare id).
-- **Side effect:** deletes `shifts:<companyId>`.
-- **Errors:**
-  | Status | Body | When |
-  |---|---|---|
-  | 404 | `{ "error": "Shift not found" }` | No shift with that id |
-  | 403 | `{ "error": "You can only open your own shift" }` | Caller is not `assignedTo` (also when `assignedTo` is `null`) |
-  | 500 | generic | Malformed `:id` |
+### POST `/api/shifts`
+- **Auth:** `admin`, `manager`. **Body:** `{ locationId, assignedTo?, startTime, endTime }`.
+  `endTime` must be after `startTime`, and a shift can be at most 24 hours.
+- With `assignedTo` the shift is `scheduled`. **Without it (missing or `null`) the shift is created `open`**, so anyone can claim it.
+- **200:** `{ message: "Shift created", shift }`.
+- **Errors:** 400 validation · 400 `Unknown location` / `Unknown person` (the id is not in the caller's company) · 403
+  `Only admin or manager can create shifts` · 500.
+
+### PATCH `/api/shifts/:id/open` (release)
+- **Auth:** all roles, but the shift must be yours. No body. Sets `status` to `open`; you stay the assignee until someone claims it.
+- **200:** `{ message: "Shift marked as open", shift }`.
+- **Errors:** 400 `Invalid shift id` · 404 `Shift not found` (also for another company's shift) · 403 `You can only open your own shift` ·
+  409 `Only a scheduled shift can be released` · 500.
 
 ### POST `/api/shifts/:id/claim`
-- **Auth:** all roles. No body.
-- **Effect:** takes a short Redis lock (`lock:shift:<id>`, 5 s, set-if-absent), then requires `status === "open"`. Sets `assignedTo` to the caller and `status` to `scheduled`. The lock is always released.
-- **200:** `{ "message": "Shift claimed successfully", "shift": <Shift> }` (`assignedTo` is a bare id).
-- **Side effects:** pushes `{ type: "shift-claimed", shiftId, claimedBy, time }` onto the Redis list `notifications`; deletes `shifts:<companyId>`.
-- **Errors:**
-  | Status | Body | When |
-  |---|---|---|
-  | 409 | `{ "error": "Someone else is claiming this shift right now, try again" }` | Lock already held |
-  | 409 | `{ "error": "This shift is no longer available" }` | Shift does not exist **or** its status is not `open` |
-  | 500 | generic | Malformed `:id`, Redis failure |
+- **Auth:** all roles. No body. One atomic step in MongoDB: the shift must be in the caller's company, `open`, and not yet over.
+  Sets `assignedTo` to the caller and `status` to `scheduled`. When two people claim at once, exactly one wins.
+- **200:** `{ message: "Shift claimed successfully", shift }`. Queues `{ type: "shift-claimed", shiftId, claimedBy, time }`.
+- **Errors:** 400 `Invalid shift id` · 409 `This shift is no longer available` (it does not exist, belongs to another company, is not open,
+  is over, or someone else just took it) · 500.
 
 ---
 
-## 5. Attendance and reporting routes
+## 5. Attendance and reporting
 
 ### POST `/api/attendance/clock-in`
-- **Auth:** all roles.
-- **Body:** `{ shiftId, latitude, longitude }`.
-- **Order of checks:**
-  1. Rate limit: 5 requests per 60 seconds per user (`rate-limit:clock-in:<userId>`). Every attempt counts, including failed ones.
-  2. Shift lookup.
-  3. Location lookup (the shift's `locationId`).
-  4. Geofence: the point must be within that location's `radiusMeters`, using the Redis geo set.
-- **200:**
-  ```json
-  { "message": "Clocked in successfully", "attendance": { "employeeId": "", "shiftId": "", "companyId": "", "clockInTime": "", "clockInLocation": { "latitude": 0, "longitude": 0 }, "status": "clocked-in" } }
-  ```
-- **Side effects:**
-  - Increments the `clockins` field of the hash `stats:<companyId>:<YYYY-MM-DD>`.
-  - Adds the user to the HyperLogLog `active:<companyId>:<date>`.
-  - Pushes `{ type: "clock-in", employeeId, shiftId, time }` onto `notifications`.
-  - Increments the user's score in the sorted set `leaderboard:<companyId>` by 1.
-  - Publishes `{ employeeId, shiftId, status: "clocked-in", time }` to channel `attendance:<companyId>`.
-  - The date is the **UTC** date.
-- **Errors:**
-  | Status | Body | When |
-  |---|---|---|
-  | 429 | `{ "error": "Rate limit exceeded" }` | More than 5 calls in the window |
-  | 404 | `{ "error": "Shift not found" }` | No shift with that id |
-  | 404 | `{ "error": "Location not found" }` | Shift's location missing |
-  | 403 | `{ "error": "You are too far from the shift location to clock in" }` | Outside the radius |
-  | 500 | generic | Malformed `shiftId`, missing or non-numeric coordinates, Redis failure |
+- **Auth:** all roles. **Body:** `{ shiftId, latitude, longitude }`.
+- Checked in this order:
+
+| Check | Error |
+|---|---|
+| 5 a minute | 429 `Rate limit exceeded` |
+| Body valid | 400 |
+| Shift exists in your company | 404 `Shift not found` |
+| Shift is assigned to you | 403 `This shift is not assigned to you` |
+| Shift is `scheduled` | 409 `This shift can't be clocked into` |
+| Not more than 60 minutes before the start | 409 `Too early to clock in. …` |
+| Shift has not ended | 409 `This shift has already ended` |
+| Its location exists | 404 `Location not found` |
+| No earlier record for you and this shift | 409 `You are already clocked in to this shift` / `You already clocked out of this shift` |
+| Within the location's radius | 403 `You are too far from the shift location to clock in (340 m away, the limit is 150 m)` |
+
+- Distance is measured from the location's own coordinates (haversine). A double tap that races past the check is
+  caught by the unique index and also gets 409.
+- **200:** `{ message: "Clocked in successfully", attendance }`.
+- Updates: `stats:<company>:<UTC day>` clock-in count, the day's unique-people counter, the leaderboard score, queues
+  `{ type: "clock-in", … }`, and publishes a live event.
 
 ### POST `/api/attendance/clock-out`
-- **Auth:** all roles.
-- **Body:** `{ shiftId }`.
-- **Effect:** finds an attendance record with `employeeId = caller`, that `shiftId`, `status = clocked-in`. Sets `clockOutTime` and `status = clocked-out`.
-- **200:** `{ "message": "Clocked out successfully", "attendance": <Attendance> }`
-- **Side effects:** adds the worked hours (clock-out minus clock-in, in hours) to the `totalHours` field of `stats:<companyId>:<UTC date of clock-out>`; publishes `{ employeeId, shiftId, status: "clocked-out", time }` to `attendance:<companyId>`.
-- **Errors:**
-  | Status | Body | When |
-  |---|---|---|
-  | 404 | `{ "error": "No active clock-in found" }` | No matching open record |
-  | 500 | generic | Malformed `shiftId`, etc. |
+- **Auth:** all roles. **Body:** `{ shiftId }`. Closes your open record for that shift (atomically) and **sets the shift `completed`**.
+- **200:** `{ message: "Clocked out successfully", attendance }`. Adds the hours to the day's `totalHours` and publishes a live event.
+- **Errors:** 400 validation · 404 `No active clock-in found` · 500.
+
+### GET `/api/attendance?from=<ISO>&to=<ISO>`
+- **Auth:** all roles. Clock-in records for the caller's company whose `clockInTime` is in `[from, to)`, newest first, at most 500.
+  The range must be positive and at most 31 days.
+- **200:** `{ attendance: [ { _id, employeeId, shiftId, status, clockInTime, clockOutTime? } ] }`.
+- **Errors:** 400 `from must be a date` / `to must be after from` / `The range can be at most 31 days` · 500.
 
 ### GET `/api/attendance/live`
-- **Auth:** all roles. Server-sent events stream for the caller's company.
-- **Response:** `200`, headers `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive`.
-- **Frames:** one per Redis message on `attendance:<companyId>`, formatted `data: <json>\n\n`, where the JSON is `{ "employeeId", "shiftId", "status": "clocked-in" | "clocked-out", "time" }`. No named events, no heartbeat or comment frames, no initial frame.
-- **Errors:** none defined in the route. Auth failures come from the middleware (401).
-- **Resource handling:** each connection opens its own Redis subscriber, which is closed when the client disconnects.
+- **Auth:** all roles. Server-sent events for the caller's company.
+- **Response:** 200, `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`.
+- **Frames:** `data: {"employeeId","shiftId","status":"clocked-in"|"clocked-out","time"}` followed by a blank line, one per punch.
+  A `: connected` comment goes out first, and a `: ping` comment every 25 seconds so idle connections are not cut. Comment lines carry no event.
+- Each connection holds its own Redis subscriber, released when the client disconnects.
 
 ### GET `/api/leaderboard`
-- **Auth:** all roles.
-- **200:**
-  ```json
-  { "leaderboard": [ { "user": { "_id": "", "name": "", "email": "" } | null, "score": 0 } ] }
-  ```
-  Top 10 by score, highest first. The score is the number of clock-ins recorded for that user. `user` is `null` if the user document no longer exists.
-- **Errors:** 500 generic.
+- **Auth:** all roles. **200:** `{ leaderboard: [ { user: { _id, name, email } | null, score } ] }`: top 10 in the company by number of
+  clock-ins, highest first. `user` is `null` if the person no longer exists. One database query for all ten.
 
-### GET `/api/analytics`
-- **Auth:** all roles (no role check in the route).
-- **Query:** `days` (integer, default 7).
-- **200:** `{ "analytics": [ { "date": "YYYY-MM-DD", "clockins": 0, "totalHours": 0 } ] }`
-  - Oldest date first; the last entry is today (UTC).
-  - Days with no data return zeros.
-  - A `days` value that is not a number, or is 0 or negative, returns `{ "analytics": [] }` (the loop never runs).
-  - There is no upper limit on `days`.
-- **Errors:** 500 generic (for example Redis failure).
+### GET `/api/analytics?days=N`
+- **Auth:** all roles. **200:** `{ analytics: [ { date, clockins, totalHours } ] }`, oldest day first, ending today (UTC), zeros for quiet days.
+- `days` is a whole number from 1 to 90; anything else (missing, text, 0, 500) falls back to 7. One Redis round trip for all days.
 
-### GET `/api/analytics/active-employees`
-- **Auth:** all roles.
-- **Query:** `date` (default: today in UTC). The format is not validated.
-- **200:** `{ "date": "YYYY-MM-DD", "uniqueActiveEmployees": 0 }`. This is a HyperLogLog count, so it is approximate.
-- **Errors:** 500 generic.
-
-### GET `/api/test`
-- **Auth:** requires a valid token (it is not in the public list).
-- **200:** `{ "message": "Database connected and Redis status set." }`. Looks like a connectivity check. The Redis calls are not awaited.
+### GET `/api/analytics/active-employees?date=YYYY-MM-DD`
+- **Auth:** all roles. **200:** `{ date, uniqueActiveEmployees }`. Default today (UTC). Approximate (a HyperLogLog count).
+- **Errors:** 400 `date must look like 2026-11-17`.
 
 ---
 
-## 6. Unclear or not determinable from code
+## 6. Background work
 
-**Behaviour I could not pin down**
-1. **`POST /api/auth/login` on an unexpected exception.** The `catch` only logs and returns nothing. The resulting HTTP response is up to Next.js and is not defined in the code.
-2. **Duplicate email on `POST /api/employees`.** `User.email` is `unique`, but whether the index exists in your database depends on Mongoose index building. If it does, the failure lands in the generic 500; if not, duplicates would be created silently. Unknown.
-3. **Whether `GET /api/attendance/live` actually streams.** The stream enqueues a plain string, whereas web `ReadableStream` responses normally expect bytes. I could not confirm from the code whether this works at runtime.
-4. **Accepted date formats** for `startTime`, `endTime` and the `date` query. Whatever Mongoose's `Date` cast accepts for shifts; unvalidated for `date`.
-5. **Consumer of the `notifications` Redis list.** Several routes push to it. No code in this repository reads it.
-6. **Error `Content-Type`** for the login 400/401 responses (see Section 3).
+`worker.ts` (run with `npm run worker`) takes JSON notifications off the Redis list `notifications`, which clock-in and claim fill.
+It **logs** them; sending email or SMS is a marked placeholder. A malformed message is logged and skipped, and the worker keeps running.
 
-**Things the contract does not offer (no route exists)**
-- No endpoint to list employees, list locations, fetch the current user, or fetch attendance records.
-- No endpoint to edit, cancel, delete or complete a shift. Nothing in the code ever sets `claimed`, `completed` or `cancelled`.
-- No logout, token refresh, password change, or employee edit or delete.
-- No swap or availability concept.
+---
 
-**Behaviours the code implies but where intent is unknown (please confirm)**
-- A shift created without `assignedTo` has status `scheduled`, not `open`. Claiming requires `open`, and opening requires being the assignee (`null` never matches). By the code, an unassigned shift cannot become claimable.
-- `claim`, `open` and `clock-in` look up the shift by id only. They do not check that it belongs to the caller's company.
-- `clock-in` does not check that the shift is assigned to the caller, that the shift's time window is current, or that the caller is not already clocked in (repeat calls create more records until the rate limit hits).
-- `open` does not check the current status (a `completed` or `cancelled` shift can be set to `open`).
-- Neither clock-in nor clock-out changes the shift's `status`.
-- `radiusMeters` is checked against a global Redis geo set (`geo:locations`) shared across companies. Locations created before that set existed would never pass the geofence.
-- `x-user-*` headers are overwritten by the middleware on protected routes, so a client cannot spoof them there.
+## 7. Open questions and limits
 
-**Tooling note**
-- `middleware.ts` types the argument as `Request` but reads `req.nextUrl`. `tsc --noEmit` reports `Property 'nextUrl' does not exist on type 'Request'`. Next 16 also marks the `middleware` file name as deprecated in favour of `proxy`.
+- **A role stays in the token for up to 7 days.** Routes read the role from it; only `/api/auth/me` asks the database. There is no route
+  to change a role, remove or deactivate a person, change a password, or reset one.
+- **Shifts cannot be edited, cancelled or deleted**, and nothing assigns an existing open shift to a chosen person. The status `claimed`
+  and `cancelled` exist in the schema but no route sets them.
+- **No overtime concept.** "Over 8 hours" in the interface is a display flag.
+- **Daily statistics use UTC dates** (`stats:`, `active:` keys, and the `/api/analytics` days). They are written as clocks happen and are not
+  recomputed from attendance records, so they only cover activity since this code started recording them.
+- **`token` in the login body.** Kept so scripts and other clients can use a Bearer header. A page script that could read the login
+  response could read it too, so keep untrusted script out of the sign-in page.
+- **No password rules beyond length 8 to 128**, no breach check, no two-factor.
+- **`GET /api/shifts` has no paging.** Fine for a few thousand shifts; add a date range before it gets much larger.
+- **Redis outages.** The leaderboard, analytics, active-employees count and live stream need Redis and return 500 without it. Sign-in,
+  the shift list, claiming, releasing, clock-in and clock-out keep working: the cache and counter updates are best-effort, and the rate
+  limiter lets requests through (and logs) when it cannot reach Redis, so limits are not enforced during an outage.
+- **Whether the cross-site check is enough behind unusual proxies** depends on the proxy forwarding `Host` or `X-Forwarded-Host` correctly.

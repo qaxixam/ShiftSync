@@ -1,68 +1,60 @@
 import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/mongodb";
 import redis from "@/lib/redis";
+import { bestEffort, fail, getAuth, readBody, route, shiftsCacheKey } from "@/lib/api-helpers";
+import { CreateShiftBody } from "@/lib/validation";
+import Location from "@/models/Location";
 import Shift from "@/models/Shift";
+import User from "@/models/User";
 
-// Shift create karna (Admin/Manager only)
-export async function POST(req: Request) {
-  try {
-    await connectDB();
+// Create a shift (admin or manager). With no assignedTo it is created as an open shift anyone can claim.
+export const POST = route("create shift", async (req: Request) => {
+  const auth = getAuth(req);
+  if (!auth) return fail(401, "No token provided");
+  if (auth.role !== "admin" && auth.role !== "manager") return fail(403, "Only admin or manager can create shifts");
 
-    const role = req.headers.get("x-user-role");
-    const companyId = req.headers.get("x-company-id");
-    const userId = req.headers.get("x-user-id");
+  const body = await readBody(req, CreateShiftBody);
+  if (!body.ok) return body.res;
+  const { locationId, assignedTo, startTime, endTime } = body.data;
 
-    if (role !== "admin" && role !== "manager") {
-      return NextResponse.json(
-        { error: "Only admin or manager can create shifts" },
-        { status: 403 }
-      );
-    }
-
-    const { locationId, assignedTo, startTime, endTime } = await req.json();
-
-    const shift = await Shift.create({
-      companyId,
-      locationId,
-      assignedTo: assignedTo || null,
-      startTime,
-      endTime,
-      createdBy: userId,
-    });
-
-    // Cache invalidate karo — purana cached list ab outdated hai
-    await redis.del(`shifts:${companyId}`);
-
-    return NextResponse.json({ message: "Shift created", shift });
-  } catch (err) {
-    console.error("Create shift error:", err);
-    return NextResponse.json({ error: "Something went wrong" }, { status: 500 });
+  await connectDB();
+  // Both ids must belong to the caller's own company, never someone else's.
+  if (!(await Location.exists({ _id: locationId, companyId: auth.companyId }))) return fail(400, "Unknown location");
+  if (assignedTo && !(await User.exists({ _id: assignedTo, companyId: auth.companyId }))) {
+    return fail(400, "Unknown person");
   }
-}
 
-// Shift list dekhna (sab roles)
-export async function GET(req: Request) {
+  const shift = await Shift.create({
+    companyId: auth.companyId,
+    locationId,
+    assignedTo: assignedTo ?? null,
+    startTime,
+    endTime,
+    status: assignedTo ? "scheduled" : "open",
+    createdBy: auth.userId,
+  });
+  await bestEffort("clear shifts cache", () => redis.del(shiftsCacheKey(auth.companyId)));
+  return NextResponse.json({ message: "Shift created", shift });
+});
+
+// List every shift in the caller's company (all roles). Cached for 60 seconds.
+export const GET = route("list shifts", async (req: Request) => {
+  const auth = getAuth(req);
+  if (!auth) return fail(401, "No token provided");
+
+  const key = shiftsCacheKey(auth.companyId);
+  let cached: string | null = null;
   try {
-    await connectDB();
-
-    const companyId = req.headers.get("x-company-id");
-    const cacheKey = `shifts:${companyId}`;
-
-    // Step 1: Cache mein check karo
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      return NextResponse.json({ shifts: JSON.parse(cached), fromCache: true });
-    }
-
-    // Step 2: Cache miss — DB se lao
-    const shifts = await Shift.find({ companyId }).populate("assignedTo", "name email");
-
-    // Step 3: Redis mein store karo, 60 second ke liye (TTL)
-    await redis.setex(cacheKey, 60, JSON.stringify(shifts));
-
-    return NextResponse.json({ shifts, fromCache: false });
+    cached = await redis.get(key);
   } catch (err) {
-    console.error("Get shifts error:", err);
-    return NextResponse.json({ error: "Something went wrong" }, { status: 500 });
+    console.error("[api] shifts cache read failed (ignored):", err);
   }
-}
+  if (cached) return NextResponse.json({ shifts: JSON.parse(cached), fromCache: true });
+
+  await connectDB();
+  const shifts = await Shift.find({ companyId: auth.companyId })
+    .sort({ startTime: 1 })
+    .populate("assignedTo", "name email");
+  await bestEffort("store shifts cache", () => redis.setex(key, 60, JSON.stringify(shifts)));
+  return NextResponse.json({ shifts, fromCache: false });
+});
