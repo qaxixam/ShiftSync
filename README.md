@@ -3,65 +3,61 @@
 Shift scheduling and attendance for teams that work on site. Managers build the roster, staff claim open
 shifts and clock in at the shift's location, and everyone sees who is on site as it happens.
 
+**Live:** https://shift-sync-drab.vercel.app
+
 One Next.js app holds both the interface and the API, so there is a single thing to run and deploy.
 
-- **Roles:** admin (owns the company), manager (builds the roster), employee (works the shifts).
-  What each can do is in [Roles](#roles).
-- **Stack:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, TanStack Query, Zod,
-  MongoDB (Mongoose), Redis (ioredis), `jose` for tokens, Vitest for tests.
+**Contents:** [Stack](#stack) · [Quick start](#quick-start) · [Roles](#roles) ·
+[How it works](#how-it-works) · [Folder structure](#folder-structure) · [Data](#data) · [API](#api) ·
+[Scripts](#scripts) · [Testing](#testing) · [CI/CD](#cicd) · [Known limits](#known-limits)
 
-> **Read this first if you use an AI coding agent or are new to this Next.js version:** `AGENTS.md` says this
-> Next.js has breaking changes from older versions. The docs that match the installed version are in
-> `node_modules/next/dist/docs/`, so check there before assuming how an API behaves.
+> If you use an AI coding agent or are new to this Next.js version, read `AGENTS.md` first. The docs that match
+> the installed version are in `node_modules/next/dist/docs/`.
+
+## Stack
+
+| Tool | What it does here |
+|---|---|
+| Next.js 16 (App Router), React 19, TypeScript | Pages and API in one project |
+| Tailwind CSS 4 | Styling |
+| TanStack Query | Loads server data in the browser, caches and refreshes it |
+| Zod | Checks the shape of requests and replies |
+| MongoDB (Mongoose) | Permanent data: companies, people, locations, shifts, attendance |
+| Redis (ioredis) | Fast temporary data: cache, counters, rate limits, live events, queue |
+| jose, bcryptjs | Login tokens and password hashing |
+| Vitest, Testing Library | Tests |
+| GitHub Actions, Vercel | Checks and deployment |
 
 ## Quick start
 
-You need Node 20.9 or newer, a MongoDB database and a Redis database.
+You need Node 20.9 or newer (CI uses 22), a MongoDB database and a Redis database.
 
 ```bash
 npm install
-cp .env.example .env.local     # then fill in the three values (see below)
-npm run seed                   # optional: a demo company with people, shifts and punches
+cp .env.example .env.local     # then fill in the values
+npm run seed                   # optional: demo company with people, shifts and punches
 npm run dev                    # http://localhost:3000
 ```
-
-### Environment variables
 
 | Variable | Needed | What it is |
 |---|---|---|
 | `MONGODB_URI` | yes | MongoDB connection string |
-| `REDIS_URL` | yes | Redis connection string. Used for the shift-list cache, live punches, the leaderboard and daily counts, rate limits, and the notification queue |
-| `JWT_SECRET` | yes | Signs login tokens. Use a long random value (32+ characters) and keep it out of git |
-| `NEXT_PUBLIC_API_URL` | no | Leave empty while the UI and API share one app (the default). Set a full origin only if the API is hosted elsewhere |
+| `REDIS_URL` | yes | Redis connection string |
+| `JWT_SECRET` | yes | Signs login tokens. Long random value (32+ characters), never in git |
+| `NEXT_PUBLIC_API_URL` | no | Leave empty while UI and API share one app |
 
-The server refuses to start, and says which one, if a required variable is missing (`instrumentation.ts`).
+The server refuses to start, and names the variable, if a required one is missing (`instrumentation.ts`).
 
 ### Demo data
 
 `npm run seed` creates a separate company, **Harbor & Pine Cafés (Demo)**: 1 admin, 1 manager, 5 employees,
 2 locations, about two weeks of shifts around today, and matching punches. It never touches another company.
 
-- `npm run seed -- --reset` deletes only the demo company's data and rebuilds it. Do this when the dates
-  have drifted (the data is created relative to the day you run it).
-- `npm run seed -- --reset --lat 24.86 --lng 67.0` puts the locations where you are, so clock-in works from
-  your desk. The default coordinates are a placeholder.
+- `npm run seed -- --reset` deletes only the demo company's data and rebuilds it.
+- `npm run seed -- --reset --lat 24.86 --lng 67.0` puts the locations where you are, so clock-in works from your desk.
 - Logins are `maya@harborpine.example` (admin), `sam@…` (manager) and `amira@…`, `dev@…`, `noor@…`, `lena@…`,
-  `tomas@…` (employees). They all share one password, written as `DEMO_PASSWORD` in `scripts/seed.ts`.
+  `tomas@…` (employees). The shared password is `DEMO_PASSWORD` in `scripts/seed.ts`.
 - The script refuses to run when `NODE_ENV` is `production`. Never put demo accounts on a live system.
-
-## Scripts
-
-| Command | What it does |
-|---|---|
-| `npm run dev` | Development server |
-| `npm run build` / `npm start` | Production build, and run it |
-| `npm run check` | Type check, lint, tests and a production build in one go. Run this before pushing |
-| `npm test` | Tests once (`npm run test:watch` re-runs as you edit) |
-| `npm run test:coverage` | Same tests, plus a coverage report. Fails below the floor set in `vitest.config.ts` |
-| `npm run test:api` | 73 end-to-end API checks against a running server and a real database (see [Testing](#testing)) |
-| `npm run typecheck`, `npm run lint` | Just those |
-| `npm run seed` | Demo data (see above) |
-| `npm run worker` | Takes notifications off the Redis queue. Today it logs them; sending email or SMS goes at the marked place in `worker.ts` |
 
 ## Roles
 
@@ -76,98 +72,219 @@ The server refuses to start, and says which one, if a required variable is missi
 Roles are enforced by the API. The interface only hides buttons you cannot use.
 The first person to register a company is its admin.
 
-## How it fits together
+## How it works
+
+### The path of one request
 
 ```
-app/
-  (auth)/            sign in and register pages
-  (app)/             everything after sign-in: today, roster, open-shifts, attendance, team, locations
-  api/               the API routes (see API_CONTRACT.md)
-components/          shared interface pieces (buttons, fields, the side drawer, error panel, clock-in control)
-lib/
-  api/               client.ts (one place every call goes through), schemas.ts (Zod), hooks.ts (TanStack Query), types.ts
-  auth.ts            token signing and the session cookie
-  api-helpers.ts     what every route shares: error shape, body checking, who-is-calling
-  validation.ts      request checks for the API
-  forms.ts           form checking with inline errors
-models/              Mongoose models (company, user, location, shift, attendance)
-proxy.ts             runs before every request: login check, cross-site protection, redirects
-instrumentation.ts   startup check for environment variables, and server error logging
-worker.ts            notification queue consumer
-scripts/seed.ts      demo data
-tests/               Vitest tests
+Browser
+  │  page or /api/... request, with the session cookie
+  ▼
+proxy.ts            blocks cross-site writes, checks the token, adds x-user-id / x-user-role / x-company-id
+  ▼
+app/api/.../route.ts   reads who is calling, checks role and body (Zod), does the work
+  ▼
+MongoDB (permanent)  and  Redis (temporary)
+  ▼
+JSON reply → lib/api/client.ts checks its shape → TanStack Query → the screen updates
 ```
 
-**Sign-in.** Login sets a `shiftsync_token` cookie that is `HttpOnly` (page scripts cannot read it),
-`SameSite=Lax`, and `Secure` in production. The browser never handles the token itself: on load the app asks
-`GET /api/auth/me` who is signed in. `proxy.ts` verifies the cookie on every request, redirects signed-out
-visitors to `/login`, and passes the caller's identity to the API routes as headers it overwrites itself, so a
-client cannot forge them. Scripts and other clients can send `Authorization: Bearer <token>` instead.
+### Signing in
 
-**Cross-site requests.** Writes to the API whose `Origin` is another site get a 403.
+1. The form on `/login` posts email and password to `POST /api/auth/login`.
+2. The route limits attempts (10 a minute per address and email), finds the user and compares the password hash.
+3. It signs a 7-day token and sets it as the `shiftsync_token` cookie: `HttpOnly` (page scripts cannot read it),
+   `SameSite=Lax`, `Secure` in production.
+4. On every later request `proxy.ts` verifies that token. Signed-out visitors are sent to `/login`.
+5. The browser never handles the token. On load the app asks `GET /api/auth/me` who is signed in.
 
-**Data in the interface.** Server data goes through TanStack Query hooks (`lib/api/hooks.ts`), and every reply
-is checked against a Zod schema before it reaches the screen, so a server that answers in an unexpected shape
-produces a clear error instead of a broken page. Claiming and releasing a shift update the screen first and
-roll back if the server refuses. The roster's week and the attendance range live in the URL, so a link
-or a refresh shows the same view.
+Scripts and other clients can send `Authorization: Bearer <token>` instead.
 
-**Live punches.** `GET /api/attendance/live` streams clock-ins and clock-outs (server-sent events). The Today
-page combines the day's stored punches (`GET /api/attendance`) with that stream.
+### Shifts
 
-**Clock-in rules (enforced on the server).** The shift must be yours and scheduled; you can clock in from one
-hour before it starts until it ends; once per shift; and you must be within the location's radius (distance is
-measured from the location's coordinates). Five attempts a minute. Clocking out completes the shift.
+- A manager or admin creates a shift. With a person it is `scheduled`; without one it is `open`.
+- **Claim:** one atomic "only if still open" update, so when two people click at once exactly one wins and the
+  other gets `409`.
+- **Release:** the owner marks their shift `open` again.
+- Clocking out sets the shift to `completed`.
+
+### Clock in and out
+
+The server checks, in order: five attempts a minute; the shift exists in your company, is yours and is
+`scheduled`; the time is between one hour before the start and the end; you have not already punched; and you are
+inside the location's radius. A unique database index stops a double tap from creating two records.
+
+After saving, it updates daily counters and the leaderboard, adds a notification to the queue and publishes a
+live event. Those extras are "best effort": if one fails it is logged and the clock-in still succeeds.
+
+### Live updates
+
+`GET /api/attendance/live` is a server-sent events stream. A clock-in publishes to a Redis channel for that
+company, the stream forwards it, and the Today page shows it. It sends a heartbeat every 25 seconds and the
+browser reconnects after 5 seconds if it drops.
+
+### Keeping companies apart
+
+Every record carries a `companyId`, and every query filters by the `companyId` from the verified token, never
+from the request body.
+
+## Folder structure
+
+```
+shiftsync/
+├── app/                      pages and API (Next.js App Router)
+│   ├── layout.tsx            outer HTML shell and fonts
+│   ├── providers.tsx         TanStack Query and sign-in state for the whole app
+│   ├── globals.css           design tokens and styles
+│   ├── page.tsx              the "/" address
+│   ├── error.tsx, global-error.tsx, not-found.tsx    error screens
+│   ├── (auth)/               signed-out pages
+│   │   ├── auth-form.tsx     the shared sign-in / register form
+│   │   ├── login/            /login
+│   │   └── register/         /register
+│   ├── (app)/                signed-in pages
+│   │   ├── layout.tsx        navigation around every page
+│   │   ├── loading.tsx, error.tsx
+│   │   ├── today/            your shifts today, clock in/out, who is on site (timecard.tsx)
+│   │   ├── roster/           the week's shifts, plus drawers to create and view a shift
+│   │   ├── open-shifts/      shifts anyone can claim
+│   │   ├── attendance/       punch history and daily totals
+│   │   ├── team/             people (admin and manager)
+│   │   └── locations/        work sites and their radius
+│   └── api/                  one folder per endpoint, each with route.ts
+│       ├── auth/             register, login, logout, me
+│       ├── shifts/           list, create, [id]/claim, [id]/open
+│       ├── attendance/       list, clock-in, clock-out, live
+│       ├── employees/, locations/, leaderboard/
+│       ├── analytics/        daily counts, active-employees
+│       └── health/           is the app, database and Redis working?
+├── components/
+│   ├── ui.tsx                buttons, fields and other small pieces
+│   ├── sheet.tsx             the side drawer
+│   ├── punch-controls.tsx    clock-in / clock-out control
+│   └── error-panel.tsx       shared error message
+├── lib/                      shared logic
+│   ├── auth.ts               sign and verify tokens, cookie settings
+│   ├── auth-context.tsx      who is signed in, on the browser side
+│   ├── api-helpers.ts        error shape, body checking, caller identity, error wrapper
+│   ├── validation.ts         Zod rules for API requests
+│   ├── forms.ts              form checks with inline messages
+│   ├── mongodb.ts, redis.ts  one shared connection each
+│   ├── rateLimiter.ts        counts attempts in Redis
+│   ├── queue.ts              puts a notification on the queue
+│   ├── geo.ts, time.ts       distance and date helpers
+│   ├── use-search-param.ts   keeps view state in the URL
+│   ├── use-live-attendance.ts  listens to the live stream
+│   ├── use-clocked-shifts.ts   remembers on this device which shifts are punched in
+│   └── api/
+│       ├── client.ts         the one function every browser request goes through
+│       ├── schemas.ts        Zod shapes of the replies
+│       ├── hooks.ts          one hook per read or action
+│       └── types.ts          TypeScript types
+├── models/                   database shapes: Company, User, Location, Shift, Attendance
+├── tests/                    unit tests, and tests/api/run.ts for end-to-end API checks
+├── scripts/seed.ts           demo data
+├── proxy.ts                  runs before every request
+├── instrumentation.ts        startup check and server error logging
+├── worker.ts                 reads the notification queue (a separate process)
+├── next.config.ts            security headers and Next settings
+├── vitest.config.ts          test settings and coverage floor
+├── vercel.json               stops Vercel deploying main by itself
+├── .github/                  CI, security and Dependabot settings
+├── docs/CICD.md              the pipeline explained file by file
+├── API_CONTRACT.md           every endpoint, request and reply
+└── design-directions/        earlier design mockups, not part of the app
+```
+
+Folders in brackets, like `(app)`, group pages without appearing in the address.
+
+## Data
+
+### MongoDB
+
+| Model | Main fields |
+|---|---|
+| Company | name, createdBy |
+| User | name, email (unique), password (hash), role, companyId |
+| Location | name, latitude, longitude, radiusMeters, companyId |
+| Shift | locationId, assignedTo, startTime, endTime, status, companyId, createdBy |
+| Attendance | employeeId, shiftId, clockInTime, clockOutTime, clockInLocation, status, companyId |
+
+### Redis
+
+| Key | Used for |
+|---|---|
+| `shifts:<companyId>` | Shift list cached for 60 seconds, cleared when shifts change |
+| `stats:<companyId>:<date>` | Clock-ins and hours per day |
+| `active:<companyId>:<date>` | Approximate count of different people who clocked in |
+| `leaderboard:<companyId>` | Ranking by number of clock-ins |
+| `rate-limit:...` | Attempt counters. If Redis is down, requests are allowed |
+| `attendance:<companyId>` | Channel for live events |
+| `notifications` | Queue that `worker.ts` reads |
+
+## API
+
+All replies are JSON; errors are `{ "error": "sentence" }`. Details are in `API_CONTRACT.md`.
+
+| Method and path | Does |
+|---|---|
+| `POST /api/auth/register` · `login` · `logout`, `GET /api/auth/me` | Accounts and session |
+| `GET, POST /api/shifts` | List, create |
+| `POST /api/shifts/:id/claim`, `PATCH /api/shifts/:id/open` | Claim, release |
+| `GET /api/attendance?from=&to=` | Punches in a range of up to 31 days |
+| `POST /api/attendance/clock-in` · `clock-out`, `GET /api/attendance/live` | Punch, live stream |
+| `GET, POST /api/employees`, `/api/locations` | People and sites |
+| `GET /api/leaderboard`, `/api/analytics`, `/api/analytics/active-employees` | Numbers |
+| `GET /api/health` | `200 {"status":"ok"}`, or `503` if MongoDB or Redis fails |
+
+## Scripts
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Development server |
+| `npm run build`, `npm start` | Production build, and run it |
+| `npm run check` | Type check, lint, tests and build. Run before pushing |
+| `npm run typecheck`, `npm run lint` | Just those |
+| `npm test`, `npm run test:watch` | Unit tests once, or on every save |
+| `npm run test:coverage` | Tests with a coverage report; fails below the floor |
+| `npm run test:api` | End-to-end API checks against a running server |
+| `npm run seed` | Demo data |
+| `npm run worker` | Processes the notification queue. Today it only logs messages |
 
 ## Testing
 
-**Unit tests** (`npm test`, about 136): date and distance helpers, every request and response check, the proxy's
-login, redirect and cross-site rules, token handling, the API client's error handling, the URL-state hook,
-and the sign-in form. They need no database. Coverage is about 64% overall and about 98% for `proxy.ts`
-(the security rules); `npm run test:coverage` holds those from slipping.
+**Unit tests** (`npm test`) cover date and distance helpers, request and reply checks, the proxy's login,
+redirect and cross-site rules, tokens, the API client, the URL-state hook and the sign-in form. They need no database.
 
-**API checks** (`npm run test:api`, 73): `tests/api/run.ts` drives a running server over HTTP against real MongoDB and
-Redis. It covers sign-in and cookies, roles, header spoofing, cross-site writes, input validation, two companies
-staying apart, two people claiming one shift at once, the clock-in rules, and the live stream.
+**API checks** (`npm run test:api`) drive a running server over HTTP against real MongoDB and Redis: sign-in,
+roles, header spoofing, cross-site writes, validation, company separation, two people claiming one shift,
+clock-in rules and the live stream. Run `npm run seed`, then `npm run build && npm start`, then the command in
+another terminal. Because it writes data it **refuses a non-local database** unless `API_TEST_ALLOW_REMOTE=1`.
 
-To run it: `npm run seed`, then `npm run build && npm start`, then `npm run test:api` in another
-terminal. It creates a few shifts and one temporary company and removes them when it ends. Because it writes,
-it **refuses to run against a non-local database** unless you set `API_TEST_ALLOW_REMOTE=1` on purpose.
+## CI/CD
 
-## Deploying
+```
+branch → push → pull request → checks pass → merge → checks again → deploy → health check
+```
 
-1. Set `MONGODB_URI`, `REDIS_URL` and `JWT_SECRET` in the host's environment.
-2. `npm run build`, then `npm start` (or your platform's Next.js preset).
-3. Serve it over HTTPS. The session cookie is `Secure` in production, so sign-in will not stick over plain HTTP.
-4. Behind a reverse proxy, forward `Host` or `X-Forwarded-Host` and `X-Forwarded-For`; the cross-site check and
-   the login rate limit read them. Do not buffer `/api/attendance/live` (it sends `X-Accel-Buffering: no` for nginx).
-5. Point uptime checks at `GET /api/health` (`200 {"status":"ok"}` when MongoDB and Redis answer, otherwise 503).
-6. Run `npm run worker` as its own process if you want notifications handled.
+`main` only changes through a pull request with passing checks. After a merge, GitHub Actions deploys to Vercel
+and then calls `/api/health`. Full explanation in [`docs/CICD.md`](docs/CICD.md).
+
+Hosting it elsewhere: set the three variables, serve over HTTPS (the cookie is `Secure`), forward `Host` and
+`X-Forwarded-For` through any reverse proxy, and do not buffer `/api/attendance/live`.
 
 ## Known limits
 
-Things that are real and not done yet, so nobody assumes otherwise:
-
-- **No full Content-Security-Policy.** Other security headers are set (`next.config.ts`), but a script policy
-  needs a per-request nonce, which is a larger change.
-- **Role changes take up to 7 days to reach API checks.** The role is read from the token; only `/api/auth/me`
-  asks the database. There is no way to change a role, remove a person, or reset a password yet.
-- **Shifts cannot be edited, cancelled or deleted**, and a manager cannot assign an existing open shift to
-  someone. A shift is created for a person (or as open) and then claimed or released.
-- **No error-tracking service** is wired in; errors go to the server log with a reference code the error
-  screen shows. `app/(app)/error.tsx` and `instrumentation.ts` are where to add one.
-- **No browser-driven end-to-end tests** (clicking through the screens) and no component tests beyond the sign-in
-  form and the error panel. The API checks cover the logic, not the screens.
-- **There is no CI/CD pipeline yet.** Nothing checks a push automatically and nothing deploys by itself; `npm run check`
-  and `npm run test:api` are run by hand.
-- **The notification worker is not deployed anywhere**; it needs a machine that stays running.
-- **"Over 8 h" is a display flag, not overtime.** The API has no overtime rule.
-- **Daily counts use UTC dates.** "Active today" and the attendance chart follow the server's UTC day.
-- **The interface renders in the browser after sign-in.** Pages are client components behind a session check,
-  so Next's "instant navigation" development warning appears for them. Moving the session read to the server
-  would remove it.
-
-## Design
-
-The interface is built around a paper time card on a dark green desk: navy ink for "in", red ink for what
-needs a manager. `design-directions/` holds the earlier mockups that led there; they are not part of the app.
+- No full Content-Security-Policy; other security headers are set in `next.config.ts`.
+- Role changes take up to 7 days to reach API checks, and there is no way yet to change a role, remove a person
+  or reset a password.
+- Shifts cannot be edited, cancelled or deleted, and an open shift cannot be assigned by a manager.
+- No error-tracking service; errors go to the server log with a reference code.
+- No browser-driven end-to-end tests.
+- The notification worker is not deployed; it needs a machine that stays running.
+- On Vercel the live stream is cut when the function time limit is reached, and the browser reconnects.
+  Events in that gap are not replayed by the stream.
+- A failed post-deploy health check marks the run red but does not roll back by itself.
+- "Over 8 h" is a display flag, not an overtime rule.
+- Daily counts use UTC dates.
+- Pages render in the browser after sign-in.
