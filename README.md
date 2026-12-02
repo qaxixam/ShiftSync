@@ -55,8 +55,10 @@ The server refuses to start, and says which one, if a required variable is missi
 |---|---|
 | `npm run dev` | Development server |
 | `npm run build` / `npm start` | Production build, and run it |
-| `npm run check` | Everything CI runs: type check, lint, tests, build. Run this before pushing |
+| `npm run check` | Type check, lint, tests and a production build in one go. Run this before pushing |
 | `npm test` | Tests once (`npm run test:watch` re-runs as you edit) |
+| `npm run test:coverage` | Same tests, plus a coverage report. Fails below the floor set in `vitest.config.ts` |
+| `npm run test:api` | 73 end-to-end API checks against a running server and a real database (see [Testing](#testing)) |
 | `npm run typecheck`, `npm run lint` | Just those |
 | `npm run seed` | Demo data (see above) |
 | `npm run worker` | Takes notifications off the Redis queue. Today it logs them; sending email or SMS goes at the marked place in `worker.ts` |
@@ -119,13 +121,18 @@ measured from the location's coordinates). Five attempts a minute. Clocking out 
 
 ## Testing
 
-`npm test` runs about 130 tests: date and distance helpers, every request and response check, the proxy's
+**Unit tests** (`npm test`, about 136): date and distance helpers, every request and response check, the proxy's
 login, redirect and cross-site rules, token handling, the API client's error handling, the URL-state hook,
-and the sign-in form. They need no database.
+and the sign-in form. They need no database. Coverage is about 64% overall and about 98% for `proxy.ts`
+(the security rules); `npm run test:coverage` holds those from slipping.
 
-The routes themselves (which need MongoDB and Redis) were exercised end to end with an HTTP script during
-development, covering roles, header spoofing, two companies staying apart, two people claiming at once, and
-the clock-in rules. That script is not kept in the repo yet; adding it to CI would need a database service.
+**API checks** (`npm run test:api`, 73): `tests/api/run.ts` drives a running server over HTTP against real MongoDB and
+Redis. It covers sign-in and cookies, roles, header spoofing, cross-site writes, input validation, two companies
+staying apart, two people claiming one shift at once, the clock-in rules, and the live stream.
+
+To run it: `npm run seed`, then `npm run build && npm start`, then `npm run test:api` in another
+terminal. It creates a few shifts and one temporary company and removes them when it ends. Because it writes,
+it **refuses to run against a non-local database** unless you set `API_TEST_ALLOW_REMOTE=1` on purpose.
 
 ## Deploying
 
@@ -149,7 +156,11 @@ Things that are real and not done yet, so nobody assumes otherwise:
   someone. A shift is created for a person (or as open) and then claimed or released.
 - **No error-tracking service** is wired in; errors go to the server log with a reference code the error
   screen shows. `app/(app)/error.tsx` and `instrumentation.ts` are where to add one.
-- **No browser-level end-to-end tests** and no component tests beyond the sign-in form and the error panel.
+- **No browser-driven end-to-end tests** (clicking through the screens) and no component tests beyond the sign-in
+  form and the error panel. The API checks cover the logic, not the screens.
+- **There is no CI/CD pipeline yet.** Nothing checks a push automatically and nothing deploys by itself; `npm run check`
+  and `npm run test:api` are run by hand.
+- **The notification worker is not deployed anywhere**; it needs a machine that stays running.
 - **"Over 8 h" is a display flag, not overtime.** The API has no overtime rule.
 - **Daily counts use UTC dates.** "Active today" and the attendance chart follow the server's UTC day.
 - **The interface renders in the browser after sign-in.** Pages are client components behind a session check,
