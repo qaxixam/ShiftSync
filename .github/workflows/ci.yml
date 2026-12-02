@@ -140,3 +140,16 @@ jobs:
 
       - name: Smoke test
         run: curl -fsS --retry 5 --retry-delay 5 --retry-all-errors https://shift-sync-drab.vercel.app/api/health
+
+  worker-image:
+    needs: [typecheck, lint, test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+      - run: docker build -t ghcr.io/qaxixam/shiftsync-worker:${{ github.sha }} -t ghcr.io/qaxixam/shiftsync-worker:latest .
+      - run: docker push --all-tags ghcr.io/qaxixam/shiftsync-worker
