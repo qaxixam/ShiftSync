@@ -190,6 +190,7 @@ shiftsync/
 ├── next.config.ts            security headers and Next settings
 ├── vitest.config.ts          test settings and coverage floor
 ├── vercel.json               stops Vercel deploying main by itself
+├── Dockerfile, .dockerignore  packages worker.ts as a container image
 ├── .github/                  CI, security and Dependabot settings
 ├── docs/CICD.md              the pipeline explained file by file
 ├── API_CONTRACT.md           every endpoint, request and reply
@@ -268,7 +269,15 @@ branch → push → pull request → checks pass → merge → checks again → 
 ```
 
 `main` only changes through a pull request with passing checks. After a merge, GitHub Actions deploys to Vercel
-and then calls `/api/health`. Full explanation in [`docs/CICD.md`](docs/CICD.md).
+and then calls `/api/health`. It also publishes the worker as `ghcr.io/qaxixam/shiftsync-worker`, tagged `latest`
+and with the commit hash. Full explanation in [`docs/CICD.md`](docs/CICD.md).
+
+To run the worker yourself:
+
+```bash
+docker build -t shiftsync-worker .
+docker run --rm --env-file .env.local shiftsync-worker
+```
 
 Hosting it elsewhere: set the three variables, serve over HTTPS (the cookie is `Secure`), forward `Host` and
 `X-Forwarded-For` through any reverse proxy, and do not buffer `/api/attendance/live`.
@@ -281,7 +290,7 @@ Hosting it elsewhere: set the three variables, serve over HTTPS (the cookie is `
 - Shifts cannot be edited, cancelled or deleted, and an open shift cannot be assigned by a manager.
 - No error-tracking service; errors go to the server log with a reference code.
 - No browser-driven end-to-end tests.
-- The notification worker is not deployed; it needs a machine that stays running.
+- The notification worker is published as a Docker image but not run anywhere; it needs a machine that stays running.
 - On Vercel the live stream is cut when the function time limit is reached, and the browser reconnects.
   Events in that gap are not replayed by the stream.
 - A failed post-deploy health check marks the run red but does not roll back by itself.
