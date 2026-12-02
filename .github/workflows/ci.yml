@@ -2,7 +2,7 @@ name: CI
 on: push
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   typecheck:
@@ -137,3 +137,6 @@ jobs:
         with:
           node-version: 22
       - run: npx --yes vercel@68 deploy --prod --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Smoke test
+        run: curl -fsS --retry 5 --retry-delay 5 --retry-all-errors https://shift-sync-drab.vercel.app/api/health
