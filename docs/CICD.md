@@ -150,6 +150,63 @@ production ban jaata hai. `@68` = version fix.
 
 Live app se poochta hai "zinda ho?". `-f` = error status par fail, `--retry` = 5 baar aur koshish.
 
+### `worker-image`
+
+```yaml
+worker-image:
+  needs: [typecheck, lint, test]
+  if: github.ref == 'refs/heads/main'
+  permissions:
+    contents: read
+    packages: write
+```
+
+`worker.ts` hamesha chalne wala program hai, Vercel use nahi chala sakta. Is liye uski Docker image banti hai.
+
+1. `docker login ghcr.io`: `GITHUB_TOKEN` se, jo GitHub har run par khud deta hai. Koi secret banana nahi padta.
+2. `docker build`: do tags, commit ka number (rollback ke liye) aur `latest`.
+3. `docker push --all-tags`: GitHub Container Registry mein rakhta hai.
+
+`Dockerfile`:
+
+| Line | Kyun |
+|---|---|
+| `FROM node:22-alpine` | Chhota Linux, Node 22 |
+| `WORKDIR /app` | Kaam ka folder |
+| `COPY package*.json` phir `RUN npm ci` | Code badle to libraries dobara download na hon |
+| `COPY worker.ts tsconfig.json` | Sirf zaroori code |
+| `USER node` | Root ke bina chale |
+| `CMD node --import tsx worker.ts` | Band hone ka signal seedha worker ko mile |
+
+`.dockerignore` mein `.env*` hai, taaki passwords image mein na jayein. Chalate waqt `--env-file` se dete hain.
+
+### Worker AWS EC2 par
+
+ECR aur OIDC wala raasta nahi liya, kyunki is account mein uske liye Paid plan zaroori tha. Is liye ek Ubuntu
+EC2 server (Free plan credit) `ghcr.io` se image utha kar chalata hai.
+
+Pehli baar:
+
+```bash
+sudo apt-get update && sudo apt-get install -y docker.io
+nano worker.env          # sirf REDIS_URL=...
+chmod 600 worker.env
+sudo docker run -d --name worker --restart unless-stopped --env-file worker.env ghcr.io/qaxixam/shiftsync-worker:latest
+```
+
+Nayi image lagani ho (`main` par `worker-image` hara hone ke baad):
+
+```bash
+sudo docker pull ghcr.io/qaxixam/shiftsync-worker:latest
+sudo docker rm -f worker
+sudo docker run -d --name worker --restart unless-stopped --env-file worker.env ghcr.io/qaxixam/shiftsync-worker:latest
+sudo docker logs worker
+```
+
+Rollback: `:latest` ki jagah purane commit wala tag likho.
+
+**Kharcha:** server chalte hue credit khata hai. Zaroorat na ho to Stop karo.
+
 ## 5. `security.yml`
 
 ```yaml
@@ -284,4 +341,4 @@ Har kadam par push karo, hara dekho, ek baar **jaan boojh kar todo** aur laal bh
 - Smoke test ka URL file mein seedha likha hai.
 - `typecheck`, `lint`, `test` jobs mein `cache: npm` nahi laga.
 - Staging environment aur database migrations nahi hain.
-- AWS aur worker ka deploy abhi baaki hai.
+- Worker EC2 par chalta hai, lekin **nayi image server tak khud nahi pahunchti** (haath se update, neeche dekho).
