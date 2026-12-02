@@ -270,7 +270,8 @@ branch → push → pull request → checks pass → merge → checks again → 
 
 `main` only changes through a pull request with passing checks. After a merge, GitHub Actions deploys to Vercel
 and then calls `/api/health`. It also publishes the worker as `ghcr.io/qaxixam/shiftsync-worker`, tagged `latest`
-and with the commit hash. Full explanation in [`docs/CICD.md`](docs/CICD.md).
+and with the commit hash. Full explanation in [`docs/CICD.md`](docs/CICD.md). A step-by-step story with pictures and
+common errors (Roman Urdu): [`docs/ShiftSync-CICD-Guide.pdf`](docs/ShiftSync-CICD-Guide.pdf).
 
 To run the worker yourself:
 

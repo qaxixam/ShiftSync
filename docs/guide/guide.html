@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ShiftSync CI/CD Guide</title>
+<style>
+  @page { size: A4; margin: 14mm 13mm; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { font: 10.5pt/1.5 "Segoe UI", Arial, sans-serif; color: #1c2420; margin: 0; }
+  h1 { font-size: 26pt; margin: 0 0 6px; color: #1f3566; }
+  h2 { font-size: 15pt; color: #1f3566; border-bottom: 2px solid #1f3566; padding-bottom: 3px; margin: 22px 0 10px; break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 14px 0 6px; break-after: avoid; }
+  p { margin: 6px 0; }
+  ul, ol { margin: 6px 0; padding-left: 20px; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #c9c2ad; padding: 4px 7px; text-align: left; vertical-align: top; }
+  th { background: #efe7d0; }
+  tr { break-inside: avoid; }
+  code { font-family: Consolas, monospace; font-size: 9.2pt; background: #f1eee4; padding: 0 3px; border-radius: 3px; }
+  pre { font: 8.8pt/1.45 Consolas, monospace; background: #1f2b26; color: #f3ecd6; padding: 9px 11px; border-radius: 6px; white-space: pre-wrap; break-inside: avoid; margin: 8px 0; }
+  figure { margin: 10px 0; break-inside: avoid; }
+  img { width: 100%; border: 1px solid #c9c2ad; border-radius: 6px; }
+  figcaption { font-size: 9pt; color: #5b625c; margin-top: 3px; }
+  .flow { display: flex; align-items: stretch; gap: 5px; margin: 8px 0; break-inside: avoid; }
+  .box { flex: 1; border: 1.5px solid #1f3566; border-radius: 7px; padding: 7px 5px; text-align: center; font-size: 9pt; background: #f8f3e2; }
+  .box b { display: block; font-size: 9.8pt; }
+  .arrow { align-self: center; color: #1f3566; font-weight: bold; }
+  .down { text-align: center; color: #1f3566; font-weight: bold; margin: 0; }
+  .step { border: 1px solid #c9c2ad; border-left: 5px solid #1f3566; border-radius: 6px; padding: 4px 12px 8px; margin: 10px 0; break-inside: avoid; }
+  .step h3 { margin-top: 6px; }
+  .step p { margin: 3px 0; }
+  .err { color: #9c2b1f; }
+  .note { background: #fdf0d5; border: 1px solid #d9b45c; border-radius: 6px; padding: 7px 11px; margin: 10px 0; break-inside: avoid; }
+  .page { break-before: page; }
+</style>
+</head>
+<body>
+
+<h1>ShiftSync: CI/CD ki poori kahani</h1>
+<p>Kya kiya, kaise kiya, kyun kiya, kaunsa error aaya, aur aage kya. Asaan alfaz mein.</p>
+<figure><img src="images/live-site.png" alt="ShiftSync sign-in page"><figcaption>Live app: shift-sync-drab.vercel.app</figcaption></figure>
+
+<h2>1. Badi tasveer</h2>
+<div class="flow">
+  <div class="box"><b>Code likho</b>nayi branch par</div><div class="arrow">→</div>
+  <div class="box"><b>Push</b>GitHub par</div><div class="arrow">→</div>
+  <div class="box"><b>Pull Request</b>"main mein daal do"</div><div class="arrow">→</div>
+  <div class="box"><b>Checks</b>computer jaanchta hai</div><div class="arrow">→</div>
+  <div class="box"><b>Merge</b>main mein aa gaya</div>
+</div>
+<p class="down">↓ merge ke baad</p>
+<div class="flow">
+  <div class="box"><b>Website</b>GitHub Actions → Vercel → health check</div>
+  <div class="box"><b>Worker</b>Docker image → ghcr.io → AWS EC2 (haath se update)</div>
+</div>
+<table>
+  <tr><th>Cheez</th><th>Kahan chalti hai</th><th>Kaam</th></tr>
+  <tr><td>Website aur API (Next.js)</td><td>Vercel</td><td>Screens aur requests</td></tr>
+  <tr><td>MongoDB</td><td>Atlas</td><td>Pakka data: log, shifts, attendance</td></tr>
+  <tr><td>Redis</td><td>Upstash</td><td>Cache, counters, live updates, queue</td></tr>
+  <tr><td>Worker (<code>worker.ts</code>)</td><td>AWS EC2, Docker mein</td><td>Queue se notification uthata hai (abhi sirf log)</td></tr>
+</table>
+
+<h2>2. Shabd jo baar baar aayenge</h2>
+<table>
+  <tr><th>Shabd</th><th>Matlab</th></tr>
+  <tr><td>CI</td><td>Naya code theek hai? Computer khud check kare</td></tr>
+  <tr><td>CD</td><td>Theek hai to khud live kar de</td></tr>
+  <tr><td>Workflow, Job, Step</td><td>Kaam ki file, us ka ek hissa, hisse ka ek kaam</td></tr>
+  <tr><td>Runner</td><td>GitHub ka naya khali computer jahan job chalta hai</td></tr>
+  <tr><td>Secret</td><td>Chhupi value, code mein nahi likhte</td></tr>
+  <tr><td>Image, Container</td><td>Tayyar dabba, aur chalta hua dabba</td></tr>
+  <tr><td>Deploy, Rollback</td><td>Live karna, pichle version par wapas jaana</td></tr>
+</table>
+
+<h2 class="page">3. Safar, kadam ba kadam</h2>
+
+<div class="step"><h3>Step 1: Pehla workflow</h3>
+<p><b>Kya:</b> <code>.github/workflows/ci.yml</code> banayi, jo push par <code>typecheck</code> chalati hai.</p>
+<p><b>Kaise:</b> <code>on: push</code> → code lao (<code>checkout</code>) → Node lagao → <code>npm ci</code> → <code>npm run typecheck</code>.</p>
+<p><b>Kyun:</b> "mere computer par chalta hai" kaafi nahi. Saaf computer par bhi chalna chahiye.</p>
+<p class="err"><b>Error:</b> <code>Cannot find name 'LayoutProps'</code>. Matlab: Next ki khud banne wali type files runner par thi hi nahi. <b>Hal:</b> script <code>next typegen &amp;&amp; tsc --noEmit</code>.</p></div>
+
+<div class="step"><h3>Step 2: Teen alag jobs</h3>
+<p><b>Kya:</b> <code>typecheck</code>, <code>lint</code>, <code>test</code>.</p>
+<p><b>Kyun:</b> ek saath chalte hain (tez), aur foran pata chalta hai kya toota.</p>
+<p><b>Practice:</b> jaan boojh kar code toda, laal dekha, theek kiya.</p></div>
+
+<div class="step"><h3>Step 3: Build job</h3>
+<p><b>Kya:</b> <code>build</code> with <code>needs: [typecheck, lint, test]</code>.</p>
+<p><b>Kyun:</b> sasti checks fail hon to mehenga build chalao hi mat.</p>
+<p><b>Note:</b> build ko nakli env values diye, kyunki use database se judna nahi.</p></div>
+
+<div class="step"><h3>Step 4: Cache aur concurrency</h3>
+<p><b>Kya:</b> npm aur <code>.next/cache</code> yaad rakhe, naya push aaye to purana run band.</p>
+<p><b>Kyun:</b> waqt bachta hai.</p>
+<p class="err"><b>Errors:</b> (1) <code>actions/cache</code> wali line zyada space par thi, workflow file hi invalid. YAML mein space ka matlab hota hai. (2) <code>on:</code> wala hissa missing tha, to pata nahi tha kab chalana hai. <b>Hal:</b> indentation theek, aur <code>on: push</code>.</p></div>
+
+<div class="step"><h3>Step 5: Integration tests</h3>
+<p><b>Kya:</b> runner par temporary MongoDB aur Redis (service containers), demo data, app chalu, phir API checks.</p>
+<p><b>Kyun:</b> unit test akele hisse dekhta hai. Ye dekhta hai ke sab <b>milkar</b> chalta hai.</p>
+<p><b>Is se:</b> login, roles, shift claim, clock-in har push par jaanche jaate hain, asli data chhue bina.</p></div>
+
+<div class="step"><h3>Step 6: Security</h3>
+<p><b>Kya:</b> <code>audit</code> job, <code>security.yml</code> (<code>codeql</code>, <code>dependency-review</code>), <code>dependabot.yml</code>.</p>
+<p><b>Kyun:</b> code sahi chalna aur code mehfooz hona alag baatein hain.</p>
+<p><b>Practice:</b> purana <code>lodash</code> lagaya → sirf <code>audit</code> laal → <code>git revert</code> → hara.</p></div>
+
+<div class="step"><h3>Step 7: Pull Request aur branch rule</h3>
+<p><b>Kya:</b> <code>main</code> par seedha push band, 8 checks lazmi.</p>
+<p><b>Kyun:</b> kharab code <code>main</code> tak pahunche hi nahi.</p>
+<p class="err"><b>Masle:</b> (1) required checks ki list khali thi, rule kuch rok nahi raha tha. (2) "1 approving review required": apna PR khud approve nahi hota, approvals off kiye. (3) Merge ke liye <b>do</b> click: Merge, phir Confirm.</p></div>
+
+<figure><img src="images/merged-prs.png" alt="Merged pull requests"><figcaption>Har badlav PR se aaya, checks ke saath</figcaption></figure>
+
+<div class="step"><h3>Step 8: Vercel se jodna</h3>
+<p><b>Kya:</b> <code>npx vercel login</code>, <code>npx vercel link</code>, token, aur GitHub secrets <code>VERCEL_TOKEN</code>, <code>VERCEL_ORG_ID</code>, <code>VERCEL_PROJECT_ID</code>.</p>
+<p><b>Kyun:</b> GitHub ko aapki taraf se deploy karne ki ijazat chahiye. Token = chaabi, IDs = kaunsa ghar.</p>
+<p class="err"><b>Fark:</b> <code>.vercel/project.json</code> ke bajaye <code>.vercel/repo.json</code> bani. IDs usi mein.</p></div>
+
+<div class="step"><h3>Step 9: CD (deploy job)</h3>
+<p><b>Kya:</b> <code>deploy</code> job sirf <code>main</code> par, phir smoke test (<code>/api/health</code>), aur <code>vercel.json</code> se Vercel ka apna auto-deploy band.</p>
+<p><b>Kyun:</b> pehle Vercel checks ka intezaar kiye bina deploy karta tha.</p>
+<p><b>Is se:</b> checks pass → tabhi live → phir confirm ke app zinda hai.</p></div>
+
+<div class="step"><h3>Step 10: Rollback</h3>
+<p><b>Kya:</b> Vercel mein Instant Rollback, phir Undo.</p>
+<p><b>Kyun:</b> kharab release par users ko intezaar na karna pade.</p>
+<p class="err"><b>Khayal:</b> Undo na karo to naye deploy live nahi hote. Database ka data wapas nahi hota.</p></div>
+
+<div class="step"><h3>Step 11: Dependabot ke updates</h3>
+<p><b>Kya:</b> patch aur minor updates liye, major (<code>eslint 10</code>) chhoda.</p>
+<p><b>Kyun:</b> purani libraries khatra banti hain, lekin bada version app tod sakta hai.</p></div>
+
+<div class="step"><h3>Step 12: Worker ko Docker mein</h3>
+<p><b>Kya:</b> <code>Dockerfile</code> aur <code>.dockerignore</code>, phir <code>worker-image</code> job jo image <code>ghcr.io</code> par rakhta hai.</p>
+<p><b>Kyun:</b> worker hamesha chalta hai, Vercel aisa program nahi chalata. Dabba har jagah ek jaisa chalta hai.</p>
+<p><b>Zaroori:</b> <code>.env*</code> image mein nahi jaata.</p></div>
+
+<div class="step"><h3>Step 13: AWS EC2</h3>
+<p><b>Kya:</b> Ubuntu server, SSH se connect, Docker, <code>worker.env</code> mein sirf <code>REDIS_URL</code>, container chalaya.</p>
+<p><b>Kyun:</b> worker ko 24 ghante chalne wali jagah chahiye.</p>
+<p><b>ECR/OIDC kyun nahi:</b> is account mein us ke liye "advanced features" aur Paid plan chahiye tha.</p>
+<p><b>Baad mein:</b> Redis se poochne ka intezaar 5 se 30 second kiya, taaki khali commands kam hon.</p></div>
+
+<figure><img src="images/actions.png" alt="GitHub Actions runs"><figcaption>GitHub Actions: hare nishan matlab run pass</figcaption></figure>
+
+<h2 class="page">4. Har file ka matlab</h2>
+<table>
+  <tr><th>File</th><th>Kya hai</th><th>Is se kya hota hai</th></tr>
+  <tr><td><code>.github/workflows/ci.yml</code></td><td>Checks, deploy, worker image</td><td>Kharab code live nahi jaata</td></tr>
+  <tr><td><code>.github/workflows/security.yml</code></td><td>CodeQL, dependency review</td><td>Security masle pakde jaate hain</td></tr>
+  <tr><td><code>.github/dependabot.yml</code></td><td>Hafta war update check</td><td>Update ke PR khud khulte hain</td></tr>
+  <tr><td><code>vercel.json</code></td><td>Vercel setting</td><td>Sirf pipeline <code>main</code> deploy karti hai</td></tr>
+  <tr><td><code>Dockerfile</code></td><td>Image ka nuskha</td><td>Worker dabbe mein band</td></tr>
+  <tr><td><code>.dockerignore</code></td><td>Dabbe mein kya na jaye</td><td>Passwords bahar rehte hain</td></tr>
+  <tr><td><code>package.json</code></td><td>Commands aur libraries</td><td>CI aur aap ek hi command chalate ho</td></tr>
+  <tr><td><code>package-lock.json</code></td><td>Exact versions</td><td>Har jagah same install</td></tr>
+  <tr><td><code>app/api/health/route.ts</code></td><td>Health check</td><td>App, database, Redis zinda hain?</td></tr>
+  <tr><td><code>tests/</code></td><td>Unit aur API tests</td><td>Checks inhi par chalte hain</td></tr>
+  <tr><td><code>.env.example</code></td><td>Variable ke naam</td><td>Pata rehta hai kya set karna hai</td></tr>
+  <tr><td><code>worker.ts</code></td><td>Queue wala program</td><td>Notification uthata hai</td></tr>
+</table>
+<p>Line ba line matlab: <code>docs/CICD.md</code>.</p>
+
+<h3>Pipeline mein jobs ki tarteeb</h3>
+<div class="flow">
+  <div class="box"><b>typecheck, lint, test</b>ek saath</div><div class="arrow">→</div>
+  <div class="box"><b>build, integration</b>teeno pass hon tab</div><div class="arrow">→</div>
+  <div class="box"><b>deploy</b>sirf main; audit bhi pass ho</div><div class="arrow">→</div>
+  <div class="box"><b>smoke test</b>/api/health</div>
+</div>
+<p><code>worker-image</code> sirf <code>main</code> par, <code>typecheck</code>, <code>lint</code>, <code>test</code> ke baad.</p>
+
+<h2>5. Error aaye to: dikha kya, matlab kya, karo kya</h2>
+<table>
+  <tr><th>Message</th><th>Matlab</th><th>Hal</th></tr>
+  <tr><td><code>Cannot find name 'LayoutProps'</code></td><td>Generated types nahi</td><td><code>next typegen</code> pehle</td></tr>
+  <tr><td>Invalid workflow file</td><td>YAML ki space galat</td><td>Indentation seedhi karo</td></tr>
+  <tr><td><code>audit</code> laal</td><td>Library mein bada khatra</td><td>Update karo ya revert</td></tr>
+  <tr><td>Review required</td><td>Rule insaan ki haan maang raha hai</td><td>Akele ho to approvals off</td></tr>
+  <tr><td><code>dnf: command not found</code></td><td>Server Ubuntu hai</td><td><code>apt-get</code> istemal karo</td></tr>
+  <tr><td><code>docker.service does not exist</code></td><td>Docker laga hi nahi</td><td><code>apt-get install docker.io</code></td></tr>
+  <tr><td><code>ssh</code> ne "usage:" dikhaya</td><td>Server ka pata nahi diya</td><td><code>ssh -i key.pem ubuntu@IP</code></td></tr>
+  <tr><td><code>Could not resolve hostname public_ip</code></td><td>Misaal wala lafz waise hi likh diya</td><td>Asli IP likho</td></tr>
+  <tr><td>PowerShell mein <code>&gt;&gt;</code></td><td>Quote adhoora ya zyada</td><td><code>Ctrl+C</code>, dobara likho</td></tr>
+  <tr><td><code>Host key verification failed</code></td><td>"yes" nahi likha</td><td>Poora <code>yes</code> likho</td></tr>
+  <tr><td><code>Permission denied (publickey)</code></td><td>Galat key ya user</td><td>Ubuntu ka user <code>ubuntu</code></td></tr>
+  <tr><td>Docker "failed to connect to the docker API"</td><td>Docker Desktop band</td><td>Pehle use kholo</td></tr>
+  <tr><td>Identity providers nahi mil raha</td><td>AWS advanced feature</td><td>Paid plan, ya dusra raasta</td></tr>
+  <tr><td>Smoke test <code>503</code></td><td>Database ya Redis nahi jud raha</td><td>Env variables, Atlas Network Access</td></tr>
+  <tr><td><code>deploy</code> mein token error</td><td>Token expire ya galat</td><td>Naya token, secret badlo</td></tr>
+</table>
+<div class="note"><b>Error padhne ka tareeqa:</b> laal job kholo → laal step kholo → <b>pehla</b> error dhoondo (aakhri line aksar sirf "fail ho gaya" kehti hai) → wahi command apne computer par chalao.</div>
+
+<h2>6. Rozana ka kaam</h2>
+<pre>git switch main
+git pull
+git switch -c meri-branch
+# code likho
+npm run check
+git add &lt;files&gt;
+git commit -m "kya badla"
+git push -u origin meri-branch
+# GitHub: Pull Request, checks hare, Merge, Actions mein deploy dekho</pre>
+<h3>Worker server update (server ke andar)</h3>
+<pre>sudo docker pull ghcr.io/qaxixam/shiftsync-worker:latest
+sudo docker rm -f worker
+sudo docker run -d --name worker --restart unless-stopped --env-file worker.env ghcr.io/qaxixam/shiftsync-worker:latest
+sudo docker logs worker</pre>
+
+<h2>7. Aage kya karenge, aur kyun</h2>
+<table>
+  <tr><th>#</th><th>Kaam</th><th>Kyun</th></tr>
+  <tr><td>1</td><td>Worker ka automatic update</td><td>Haath se bhoolne ka khatra</td></tr>
+  <tr><td>2</td><td>Preview ke liye alag database</td><td>Test se asli data kharab na ho</td></tr>
+  <tr><td>3</td><td>Error tracking aur uptime alert</td><td>Masla user se pehle pata chale</td></tr>
+  <tr><td>4</td><td>Browser tests (Playwright)</td><td>Screens bhi jaanchi jaayein</td></tr>
+  <tr><td>5</td><td>Smoke test fail par auto rollback</td><td>Kharab release khud wapas ho</td></tr>
+  <tr><td>6</td><td><code>eslint 10</code></td><td>Tools naye rahein</td></tr>
+</table>
+<div class="note"><b>Yaad rakhna:</b> EC2 chalte hue AWS credit khata hai. Vercel token March 2027 ke aas paas expire ho sakta hai (agar 90 din ka banaya tha). Redis usage kabhi kabhi dekhna.</div>
+
+<h2>8. Jo abhi nahi hai (interview mein sach bolna)</h2>
+<ul>
+  <li>Worker ka deploy automatic nahi, aur wo sirf message log karta hai.</li>
+  <li>ECR, ECS, OIDC istemal nahi kiye.</li>
+  <li>Automatic rollback, staging, monitoring nahi.</li>
+  <li><code>deploy</code> <code>codeql</code> ka intezaar nahi karta; wo PR par merge rokta hai.</li>
+</ul>
+</body>
+</html>
