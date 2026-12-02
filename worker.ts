@@ -23,8 +23,9 @@ async function processQueue() {
 
   while (running) {
     try {
-      // Wakes every 5 seconds even when the list is empty, so a stop signal is noticed promptly.
-      const result = await redis.brpop("notifications", 5);
+      // A message is returned the moment it arrives. The 30 seconds is only how long an empty wait lasts before
+      // asking again: longer means fewer Redis commands while idle. Stopping is not delayed, stop() disconnects.
+      const result = await redis.brpop("notifications", 30);
       if (!result) continue;
 
       const [, message] = result;

@@ -180,8 +180,32 @@ worker-image:
 
 `.dockerignore` mein `.env*` hai, taaki passwords image mein na jayein. Chalate waqt `--env-file` se dete hain.
 
-**AWS kyun nahi:** is account mein OIDC ke liye AWS "advanced features" chahiye the, jin ke liye Paid plan
-zaroori hai. Free rehne ka faisla kiya.
+### Worker AWS EC2 par
+
+ECR aur OIDC wala raasta nahi liya, kyunki is account mein uske liye Paid plan zaroori tha. Is liye ek Ubuntu
+EC2 server (Free plan credit) `ghcr.io` se image utha kar chalata hai.
+
+Pehli baar:
+
+```bash
+sudo apt-get update && sudo apt-get install -y docker.io
+nano worker.env          # sirf REDIS_URL=...
+chmod 600 worker.env
+sudo docker run -d --name worker --restart unless-stopped --env-file worker.env ghcr.io/qaxixam/shiftsync-worker:latest
+```
+
+Nayi image lagani ho (`main` par `worker-image` hara hone ke baad):
+
+```bash
+sudo docker pull ghcr.io/qaxixam/shiftsync-worker:latest
+sudo docker rm -f worker
+sudo docker run -d --name worker --restart unless-stopped --env-file worker.env ghcr.io/qaxixam/shiftsync-worker:latest
+sudo docker logs worker
+```
+
+Rollback: `:latest` ki jagah purane commit wala tag likho.
+
+**Kharcha:** server chalte hue credit khata hai. Zaroorat na ho to Stop karo.
 
 ## 5. `security.yml`
 
@@ -317,4 +341,4 @@ Har kadam par push karo, hara dekho, ek baar **jaan boojh kar todo** aur laal bh
 - Smoke test ka URL file mein seedha likha hai.
 - `typecheck`, `lint`, `test` jobs mein `cache: npm` nahi laga.
 - Staging environment aur database migrations nahi hain.
-- Worker ki image publish hoti hai, lekin wo kahin 24 ghante **chal nahi rahi**. AWS par deploy nahi kiya.
+- Worker EC2 par chalta hai, lekin **nayi image server tak khud nahi pahunchti** (haath se update, neeche dekho).

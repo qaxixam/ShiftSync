@@ -290,7 +290,8 @@ Hosting it elsewhere: set the three variables, serve over HTTPS (the cookie is `
 - Shifts cannot be edited, cancelled or deleted, and an open shift cannot be assigned by a manager.
 - No error-tracking service; errors go to the server log with a reference code.
 - No browser-driven end-to-end tests.
-- The notification worker is published as a Docker image but not run anywhere; it needs a machine that stays running.
+- The notification worker runs on one AWS EC2 server from the published image. A new image is not rolled out to
+  it automatically, and it only logs messages.
 - On Vercel the live stream is cut when the function time limit is reached, and the browser reconnects.
   Events in that gap are not replayed by the stream.
 - A failed post-deploy health check marks the run red but does not roll back by itself.
